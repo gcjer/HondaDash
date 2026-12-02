@@ -1100,9 +1100,12 @@ class MainActivity : ComponentActivity() {
     private fun openCarLife(activity: Activity, service: ProjectionService) {
         val known = CarLifeSource.installed(this)
         val chosen = CarLifeSource.primary(this)
+        val current = service.state.value
+        val size = if (current.learned.isBlank()) null else current.dashWidth to current.dashHeight
         service.record("车联组件：" + (known.joinToString("、") { it.title }.ifBlank { "未检测到" })
-            + " · 本次使用：" + (chosen?.title ?: "无"))
-        val opened = chosen?.let { CarLifeSource.launch(this, it) }
+            + " · 本次使用：" + (chosen?.title ?: "无")
+            + (size?.let { " · 启动时携带尺寸 ${it.first}×${it.second}" } ?: ""))
+        val opened = chosen?.let { CarLifeSource.launch(this, it, size) }
         if (opened == null) {
             service.record("没有可打开的车联组件；本应用按 OPPO Car+ 协议实现，其他厂商需另行适配")
             android.widget.Toast.makeText(this, "未检测到可用的车联组件（需要 OPPO Car+）", android.widget.Toast.LENGTH_LONG).show()

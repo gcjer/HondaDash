@@ -59,19 +59,39 @@ internal object CarLifeSource {
         else -> "未检测到车联 App"
     }
 
-    fun launch(context: Context, component: Component): Intent? {
+    /**
+     * 启动车联 App。若给了尺寸，会同时塞进常见的 intent 参数名里
+     * （系统车联常支持被外部 App 以指定分辨率拉起；不认识的键会被忽略，无副作用）。
+     */
+    fun launch(context: Context, component: Component, size: Pair<Int, Int>? = null): Intent? {
         val direct = component.activity?.let {
             Intent().setComponent(android.content.ComponentName(component.packageName, it))
         }
-        if (direct != null && runCatching { context.startActivity(direct) }.isSuccess) return direct
-        val menu = context.packageManager.getLaunchIntentForPackage(component.packageName)
-        if (menu != null && runCatching { context.startActivity(menu) }.isSuccess) return menu
+        val candidates = listOfNotNull(direct, context.packageManager.getLaunchIntentForPackage(component.packageName))
+        for (intent in candidates) {
+            size?.let { (width, height) -> putSize(intent, width, height) }
+            if (runCatching { context.startActivity(intent) }.isSuccess) return intent
+        }
         return null
     }
 
-    fun launchAny(context: Context): Intent? {
+    /** 把尺寸塞进常见参数名；字符串与整数各来一份，提高被识别的概率。 */
+    fun putSize(intent: Intent, width: Int, height: Int) {
+        val pairs = listOf(
+            "width" to width, "height" to height,
+            "screenWidth" to width, "screenHeight" to height,
+            "displayWidth" to width, "displayHeight" to height,
+            "videoWidth" to width, "videoHeight" to height,
+            "dpi" to 0,
+        )
+        pairs.forEach { (key, value) -> intent.putExtra(key, value) }
+        intent.putExtra("resolution", width.toString() + "x" + height)
+        intent.putExtra("screenSize", width.toString() + "x" + height)
+    }
+
+    fun launchAny(context: Context, size: Pair<Int, Int>? = null): Intent? {
         for (component in installed(context)) {
-            launch(context, component)?.let { return it }
+            launch(context, component, size)?.let { return it }
         }
         return null
     }
