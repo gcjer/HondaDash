@@ -822,34 +822,6 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        Section("车联")
-        Card {
-            var sourceMenu by remember { mutableStateOf(false) }
-            Box {
-                Item("车联来源", CarLifeSource.describe(this@MainActivity), enabled = !state.carLifeRunning) { sourceMenu = true }
-                DropdownMenu(sourceMenu, { sourceMenu = false }) {
-                    DropdownMenuItem(text = { Text("自动（优先 Car+）") }, onClick = {
-                        CarLifeSource.remember(this@MainActivity, null)
-                        sourceMenu = false
-                    })
-                    CarLifeSource.installed(this@MainActivity).forEach { component ->
-                        DropdownMenuItem(text = { Text(component.title) }, onClick = {
-                            CarLifeSource.remember(this@MainActivity, component)
-                            sourceMenu = false
-                        })
-                    }
-                }
-            }
-            Separator()
-            Text(
-                "OPPO Car+ 由它自己决定 CarLife 画布（实测 768×432，不受我们请求影响）；" +
-                    "换用「百度 CarLife」直接启动，更可能按车机尺寸重排 UI。",
-                Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-
         Section("诊断")
         Card {
             Item("导出日志", "文本文件", enabled = service != null) { service?.exportDiagnostics() }
