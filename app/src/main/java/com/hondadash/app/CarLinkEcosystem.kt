@@ -36,13 +36,13 @@ internal object CarLinkEcosystem {
         Entry("com.baidu.carlife.oppo", "Car+ 内置 CarLife 模块", Kind.CARLIFE, false,
             "不能单独启动：它由 Car+ 通过 AIDL 调用，画布也由 Car+ 决定"),
         Entry("com.xiaomi.carwith", "小米 CarWith", Kind.ICCOA, false,
-            "协议在闭源 icar-sdk.dex，没有 SDK 无法实现（不是配置问题）"),
+            "ICCOA 协议闭源，但它同时内置 CarLife 内核：打开后进「车机互联」，用「CarLife 端口」验证是否 7/7"),
         Entry("com.miui.carwith", "小米 CarWith", Kind.ICCOA, false,
-            "协议在闭源 icar-sdk.dex，没有 SDK 无法实现"),
+            "ICCOA 协议闭源，但它同时内置 CarLife 内核：打开后进「车机互联」，用「CarLife 端口」验证是否 7/7"),
         Entry("com.vivo.incar", "vivo Jovi InCar", Kind.ICCOA, false,
-            "协议在闭源 icar-sdk.dex，没有 SDK 无法实现"),
+            "ICCOA 协议闭源；是否也内置 CarLife 内核未验证：打开后进「车机互联」，用「CarLife 端口」看是否 7/7"),
         Entry("com.vivo.car.networking", "vivo Jovi InCar", Kind.ICCOA, false,
-            "协议在闭源 icar-sdk.dex，没有 SDK 无法实现"),
+            "ICCOA 协议闭源；是否也内置 CarLife 内核未验证：打开后进「车机互联」，用「CarLife 端口」看是否 7/7"),
         Entry("com.huawei.hicar", "华为 HiCar", Kind.HICAR, false,
             "华为私有协议 + 需华为认证 SDK，无法实现"),
         Entry("com.huawei.auto", "华为 HiCar", Kind.HICAR, false,
@@ -65,7 +65,9 @@ internal object CarLinkEcosystem {
                         + (if (entry.usable) " ✅ 可用" else " ❌ 不可用") + " —— " + entry.note)
                 }
             }
-            appendLine("说明：本应用只实现 CarLife 的 HU 侧协议；ICCOA（小米/ vivo）与 HiCar 协议闭源，暂无法支持。")
+            appendLine("说明：本应用对接的是 CarLife 的 HU 侧协议。判断某车联 App 能否用，看它内部有没有 CarLife 内核：" +
+                "有（OPPO Car+、小米 CarWith 已验证）就能连，没有（纯 ICCOA / HiCar）就不行。" +
+                "验证方法：「车联端口」是否 7/7。")
         }.trim()
     }
 

@@ -679,7 +679,9 @@ class MainActivity : ComponentActivity() {
                                 buildString {
                                     if (incompatible.isNotEmpty()) {
                                         appendLine("检测到：" + incompatible.joinToString("、") { it.title })
-                                        appendLine("这类车联走 " + incompatible.first().kind.title + "，协议闭源，本应用无法接管。")
+                                        appendLine("这类车联走 " + incompatible.first().kind.title + "，协议闭源。")
+                                        appendLine("但它可能同时内置 CarLife 内核（OPPO Car+、小米 CarWith 就带）：" +
+                                            "打开它进「车机互联」，再到诊断里看「CarLife 端口」是否 7/7 即可判断。")
                                         appendLine()
                                     }
                                     appendLine("本应用需要手机上有 CarLife 手机端（HU 侧协议才能对接）：")

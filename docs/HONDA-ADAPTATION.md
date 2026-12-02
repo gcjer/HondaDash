@@ -76,7 +76,7 @@
 | 生态 | 使用方 | 协议 | 本项目 |
 |---|---|---|---|
 | **CarLife（百度）** | OPPO/一加 的 Car+、独立版百度 CarLife | HU 侧 7 端口 + protobuf，已逆向 | ✅ 支持 |
-| **ICCOA CarLink** | 小米 CarWith、vivo Jovi InCar | 实现在闭源 `icar-sdk.dex`（公开项目只有签名桩） | ❌ 无 SDK 无法实现 |
+| **ICCOA CarLink** | 小米 CarWith、vivo Jovi InCar | 实现在闭源 `icar-sdk.dex`（公开项目只有签名桩） | ❌ 协议本身接不了，但**若该 App 同时内置 CarLife 内核就能用**（小米 CarWith 已验证；vivo 未验证，用「CarLife 端口」是否 7/7 判断） |
 | **HiCar** | 华为 | 华为私有 + 需认证 SDK | ❌ 无法实现 |
 
 「设置 → 诊断 → 车联生态」会列出本机检测到的车联 App 并标注**可用/不可用及原因**，
