@@ -95,11 +95,7 @@ final class PxcConnection implements AutoCloseable {
     private long lastTouchDownAt, lastTouchEventAt;
     private ScheduledFuture<?> touchRelease;
 
-    private final MirrorSession.CanvasPolicy canvasPolicy;
-
-    PxcConnection(android.content.Context context, Route route, MirrorSession.Listener listener,
-                  MirrorSession.CanvasPolicy canvasPolicy) {
-        this.canvasPolicy = canvasPolicy;
+    PxcConnection(android.content.Context context, Route route, MirrorSession.Listener listener) {
         this.context = context;
         this.route = route;
         this.listener = listener;
@@ -435,11 +431,6 @@ final class PxcConnection implements AutoCloseable {
                         negotiated = HondaMedia.parse(payload);
                     } catch (IllegalArgumentException e) {
                         throw new IOException(e.getMessage(), e);
-                    }
-                    int[] override = canvasPolicy == null ? null : canvasPolicy.reply(mediaWidth, mediaHeight);
-                    if (override != null && override.length == 2) {
-                        negotiated = new HondaMedia.Negotiated(
-                                override[0], override[1], negotiated.fps(), negotiated.encoder(), negotiated.extension());
                     }
                     if (configured && (negotiated.width() != mediaWidth || negotiated.height() != mediaHeight))
                         throw new IOException("仪表会话内媒体尺寸发生变化，请重新连接");

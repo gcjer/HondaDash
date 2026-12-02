@@ -711,6 +711,10 @@ class MainActivity : ComponentActivity() {
             Separator()
             Item("动态测试图", if (state.outputRunning && state.testPattern) "进行中" else null,
                 enabled = state.connected && !state.outputRunning) { service.startOutput(true) }
+            Separator()
+            Item("校准测试图", "圆应为正圆", enabled = state.connected && !state.outputRunning) {
+                service.startCalibration()
+            }
             if (state.outputRunning) {
                 Separator()
                 Item("停止投屏", null) { service.pauseOutput() }
@@ -764,27 +768,6 @@ class MainActivity : ComponentActivity() {
                         DropdownMenuItem(text = { Text("$fps FPS") }, onClick = {
                             service?.selectFps(fps)
                             expanded = false
-                        })
-                    }
-                }
-            }
-            Separator()
-            var canvasMenu by remember { mutableStateOf(false) }
-            Box {
-                Item("仪表画布", state.canvasDetail, enabled = !state.outputRunning) { canvasMenu = true }
-                DropdownMenu(canvasMenu, { canvasMenu = false }) {
-                    listOf(
-                        "AUTO" to "跟随仪表（默认）",
-                        "MATCH" to "匹配 CarLife 比例",
-                        "FIXED:768x432" to "固定 768×432（16:9）",
-                        "FIXED:848x480" to "固定 848×480（16:9）",
-                        "FIXED:480x270" to "固定 480×270（16:9 小）",
-                        "FIXED:640x480" to "固定 640×480（4:3）",
-                    ).forEach { (key, title) ->
-                        DropdownMenuItem(text = { Text(title) }, onClick = {
-                            val parts = key.split(':')
-                            if (parts.size == 1) service?.selectCanvas(parts[0]) else service?.selectCanvas(parts[0], parts[1])
-                            canvasMenu = false
                         })
                     }
                 }
