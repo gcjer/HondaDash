@@ -53,6 +53,12 @@ def main() -> None:
         shutil.copy2(apk, target)
 
     data = target.read_bytes()
+
+    def compact(text: str, limit: int = 600) -> str:
+        """更新弹窗只显示要点：去掉空行，最长 600 字符。"""
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        result = "\n".join(lines)
+        return result if len(result) <= limit else result[:limit].rstrip() + " …"
     manifest = {
         "versionName": version,
         "versionCode": code,
@@ -60,7 +66,7 @@ def main() -> None:
         "apkName": apk_name,
         "sha256": hashlib.sha256(data).hexdigest(),
         "size": len(data),
-        "notes": NOTES.read_text(encoding="utf-8").strip() if NOTES.is_file() else "",
+        "notes": compact(NOTES.read_text(encoding="utf-8")) if NOTES.is_file() else "",
     }
     (out / "update.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"{apk_name}  {len(data)/1024/1024:.1f} MiB  sha256={manifest['sha256']}")

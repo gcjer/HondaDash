@@ -92,6 +92,8 @@ import com.hondadash.app.ui.theme.HondaDashTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+private const val SUMMARIZE_LIMIT = 220
+
 class MainActivity : ComponentActivity() {
     private var projection by mutableStateOf<ProjectionService?>(null)
     private var bound = false
@@ -399,7 +401,11 @@ class MainActivity : ComponentActivity() {
                     Column(Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         shown.update?.let { Text("Android ${it.version}（${it.build}）", fontWeight = FontWeight.SemiBold) }
-                        Text(shown.message)
+                        Text(summarize(shown.message))
+                        if (shown.message.length > SUMMARIZE_LIMIT) {
+                            Text("完整说明点「发布详情」", style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                 },
                 confirmButton = {
@@ -1151,6 +1157,14 @@ class MainActivity : ComponentActivity() {
         val app = Intent(Intent.ACTION_VIEW, android.net.Uri.parse("snssdk1128://search?keyword=$keyword"))
         if (runCatching { startActivity(app) }.isSuccess) return
         open(Brand.DOUYIN_URL)
+    }
+
+    /** 更新弹窗只显示前几行，避免长说明把弹窗撑满。 */
+    private fun summarize(message: String): String {
+        val lines = message.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.take(4).toList()
+        val joined = lines.joinToString("\n")
+        return if (joined.length <= SUMMARIZE_LIMIT) joined
+        else joined.take(SUMMARIZE_LIMIT).trimEnd() + " …"
     }
 
     /** 解析「宽x高」：64–1920 的偶数，否则返回 null。 */
