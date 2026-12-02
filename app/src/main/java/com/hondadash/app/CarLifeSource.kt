@@ -22,8 +22,8 @@ internal object CarLifeSource {
     data class Component(val packageName: String, val title: String, val activity: String?)
 
     private val CANDIDATES = listOf(
-        Component("com.oplus.ocar", "OPPO Car+", "com.oplus.ocar.CarlifeActivity"),
-        Component("com.baidu.carlife", "百度 CarLife", null),
+        Component("com.oplus.ocar", "OPPO Car+（系统自带）", "com.oplus.ocar.CarlifeActivity"),
+        Component("com.baidu.carlife", "百度 CarLife（第三方）", null),
     )
 
     private const val PREFS = "carlife_source"

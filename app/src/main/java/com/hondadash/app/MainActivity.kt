@@ -597,7 +597,12 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         Text(
-                            if (state.carLifeRunning) state.source else sourceLabel + " · 未启动",
+                            if (state.carLifeRunning) {
+                                val running = CarLifeSource.primary(this@MainActivity)?.title ?: "车联"
+                                running + " · " + state.source
+                            } else {
+                                sourceLabel + " · 未启动"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 2,
@@ -769,7 +774,13 @@ class MainActivity : ComponentActivity() {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Separator()
-            Item("投送 CarLife", if (state.outputRunning && !state.testPattern) "进行中" else null,
+            Item(
+                "画面链路",
+                "源 ${state.width}×${state.height} → 输出 ${state.dashWidth}×${state.dashHeight}",
+                enabled = false,
+            ) { }
+            Separator()
+            Item("投送画面", if (state.outputRunning && !state.testPattern) "进行中" else null,
                 enabled = state.connected && state.carLifeRunning && !state.outputRunning) { service.startOutput(false) }
             Separator()
             Item("动态测试图", if (state.outputRunning && state.testPattern) "进行中" else null,
@@ -837,14 +848,14 @@ class MainActivity : ComponentActivity() {
             Box {
                 val chosen = if (state.carlifeCanvas == "AUTO") "自动（车机分辨率）" else state.carlifeCanvas
                 Item(
-                    "CarLife 分辨率",
+                    "画面源分辨率",
                     if (state.carLifeCanvasResult.isBlank()) chosen
                     else state.carLifeCanvasResult + " · 设 " + chosen,
                     enabled = !state.carLifeRunning,
                 ) { carLifeMenu = true }
                 DropdownMenu(carLifeMenu, { carLifeMenu = false }) {
                     listOf(
-                        "AUTO" to "自动（车机分辨率，如 480×638）",
+                        "AUTO" to "自动（请求车机分辨率）",
                         "480x640" to "480×640（竖屏预设）",
                         "800x480" to "800×480",
                         "1024x600" to "1024×600",
@@ -897,7 +908,7 @@ class MainActivity : ComponentActivity() {
             Separator()
             Item("CarLife 端口", if (probing) "探测中…" else ports, enabled = !probing) { onProbePorts() }
             Separator()
-            Item("协商 CarLife 画布", "试尺寸 × DPI", enabled = service != null) { service?.probeCanvasNegotiation() }
+            Item("协商画面源画布", "试尺寸 × DPI", enabled = service != null) { service?.probeCanvasNegotiation() }
             Separator()
             Item("车联生态", CarLinkEcosystem.usable(this@MainActivity).joinToString("、") { it.title }.ifBlank { "未检测到" }) {
                 onShow("车联生态", CarLinkEcosystem.report(this@MainActivity), null)

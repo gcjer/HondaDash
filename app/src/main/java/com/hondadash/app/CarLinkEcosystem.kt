@@ -29,10 +29,10 @@ internal object CarLinkEcosystem {
     )
 
     private val KNOWN = listOf(
-        Entry("com.oplus.ocar", "OPPO Car+", Kind.CARLIFE, true,
-            "可用。CarLife 内核由 Car+ 提供；分辨率在 Car+ → 智慧车载 → 自定义分辨率 里设成车机尺寸"),
-        Entry("com.baidu.carlife", "百度 CarLife（独立版）", Kind.CARLIFE, true,
-            "可用。打开后进「车机互联」让它开始监听 7 个端口"),
+        Entry("com.oplus.ocar", "OPPO Car+（系统自带）", Kind.CARLIFE, true,
+            "可用。系统自带车联，内部调用 CarLife 内核；分辨率在「智慧车载 → 自定义分辨率」里设成车机尺寸"),
+        Entry("com.baidu.carlife", "百度 CarLife（第三方 App）", Kind.CARLIFE, true,
+            "可用，但只支持预设分辨率。打开后进「车机互联」让它开始监听 7 个端口"),
         Entry("com.baidu.carlife.oppo", "Car+ 内置 CarLife 模块", Kind.CARLIFE, false,
             "不能单独启动：它由 Car+ 通过 AIDL 调用，画布也由 Car+ 决定"),
         Entry("com.xiaomi.carwith", "小米 CarWith", Kind.ICCOA, false,

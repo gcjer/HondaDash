@@ -174,8 +174,8 @@ class ProjectionService : Service() {
         settings.edit().putString("carlife_canvas", value).apply()
         mutableState.update { it.copy(carlifeCanvas = value) }
         record(
-            if (value == "AUTO") "CarLife 分辨率：自动（请求车机分辨率）"
-            else "CarLife 分辨率：固定 $value（仪表侧仍按车机分辨率输出）",
+            if (value == "AUTO") "画面源分辨率：自动（请求车机分辨率）"
+            else "画面源分辨率：固定 $value（仪表侧仍按车机分辨率输出）",
         )
     }
 
@@ -209,7 +209,7 @@ class ProjectionService : Service() {
             record("请先停止 CarLife 会话再探测（会占用 CarLife 的连接）")
             return
         }
-        record("开始协商 CarLife 画布（需要车联 App 已在监听，约 30~60 秒）")
+        record("开始协商画面源画布（需要车联 App 已在监听，约 30~60 秒）")
         receiver.execute {
             val dash = LearnedSizes.lookup(this)?.let { it.width to it.height }
             runCatching { CanvasNegotiation.probe(this, dash) { line -> record(line) } }
@@ -281,7 +281,8 @@ class ProjectionService : Service() {
             canvasWidth = (learned?.width ?: HondaProfile.profile.width()) and 1.inv()
             canvasHeight = (learned?.height ?: HondaProfile.profile.height()) and 1.inv()
         }
-        record("向 CarLife 申请画布 ${canvasWidth}×${canvasHeight}（Car+ 智慧车载里的自定义分辨率应填同一个值）")
+        record("向画面源发送端申请画布 ${canvasWidth}×${canvasHeight}"
+            + "（OPPO Car+：在该值的「智慧车载 → 自定义分辨率」里填同一个数；百度 CarLife 仅支持预设）")
         val session = CarLifeSession(canvasWidth, canvasHeight, canvasWidth, canvasHeight, state.value.fps)
         source = session
         autoOutput = withInstrument
@@ -606,7 +607,7 @@ class ProjectionService : Service() {
             val actualHeight = surfaceDecoder.height.takeIf { it > 0 } ?: height
             val description = String.format(
                 java.util.Locale.ROOT,
-                "CarLife %d×%d · 接收 %.1f / 预览 %.1f FPS",
+                "源画面 %d×%d · 接收 %.1f / 预览 %.1f FPS",
                 actualWidth, actualHeight,
                 (received - lastReceived) * 1000.0 / duration,
                 (rendered - lastRendered) * 1000.0 / duration,
