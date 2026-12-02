@@ -200,7 +200,14 @@ final class PxcConnection implements AutoCloseable {
         try {
             return outbound(port, true);
         } catch (IOException first) {
-            listener.log(label + " 首次连接失败（" + first.getMessage() + "），改用不绑定源地址重试一次");
+            // 只有"源地址绑不上"才值得换一种绑法重试；ECONNREFUSED 之类重试也是同样结果，白等 3 秒。
+            String message = first.getMessage() == null ? "" : first.getMessage();
+            boolean bindingProblem = message.contains("Cannot assign")
+                    || message.contains("bind failed")
+                    || message.contains("EADDRNOTAVAIL")
+                    || message.contains("ENETUNREACH");
+            if (!bindingProblem) throw first;
+            listener.log(label + " 源地址绑定失败（" + message + "），改用不绑定源地址重试一次");
             return outbound(port, false);
         }
     }

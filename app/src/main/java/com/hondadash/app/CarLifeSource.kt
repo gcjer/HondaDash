@@ -70,6 +70,7 @@ internal object CarLifeSource {
         val candidates = listOfNotNull(direct, context.packageManager.getLaunchIntentForPackage(component.packageName))
         for (intent in candidates) {
             size?.let { (width, height) -> putSize(intent, width, height) }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             if (runCatching { context.startActivity(intent) }.isSuccess) return intent
         }
         return null

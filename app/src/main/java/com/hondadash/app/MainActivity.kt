@@ -958,6 +958,8 @@ class MainActivity : ComponentActivity() {
             Separator()
             Item("CarLife 端口", if (probing) "探测中…" else ports, enabled = !probing) { onProbePorts() }
             Separator()
+            Item("测试画面源分辨率", "无需车机，点一次即可", enabled = service != null) { service?.testSourceResolution() }
+            Separator()
             Item("协商画面源画布", "试尺寸 × DPI", enabled = service != null) { service?.probeCanvasNegotiation() }
             Separator()
             Item("车联生态", CarLinkEcosystem.usable(this@MainActivity).joinToString("、") { it.title }.ifBlank { "未检测到" }) {
@@ -1101,10 +1103,11 @@ class MainActivity : ComponentActivity() {
         val known = CarLifeSource.installed(this)
         val chosen = CarLifeSource.primary(this)
         val current = service.state.value
-        val size = if (current.learned.isBlank()) null else current.dashWidth to current.dashHeight
+        val size = current.dashWidth to current.dashHeight
         service.record("车联组件：" + (known.joinToString("、") { it.title }.ifBlank { "未检测到" })
             + " · 本次使用：" + (chosen?.title ?: "无")
-            + (size?.let { " · 启动时携带尺寸 ${it.first}×${it.second}" } ?: ""))
+            + " · 启动时携带尺寸 " + size.first + "×" + size.second
+            + if (current.learned.isBlank()) "（兜底值，尚未连过仪表）" else "（车机上报值）")
         val opened = chosen?.let { CarLifeSource.launch(this, it, size) }
         if (opened == null) {
             service.record("没有可打开的车联组件；本应用按 OPPO Car+ 协议实现，其他厂商需另行适配")

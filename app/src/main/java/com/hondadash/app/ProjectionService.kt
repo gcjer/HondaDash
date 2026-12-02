@@ -203,6 +203,44 @@ class ProjectionService : Service() {
     }
 
     /** 清空日志：文件 + 内存列表 + 历史导出文件，全都清掉，然后留一条"已清空"。 */
+    /**
+     * 无需车机即可验证：带尺寸启动车联 App → 等端口就绪 → 协商一次画布，看回包是不是车机尺寸。
+     * 用来判断「启动时携带尺寸」这条 Intent 路径有没有被 Car+ 接受。
+     */
+    internal fun testSourceResolution() {
+        if (source != null) {
+            record("请先停止 CarLife 会话再测试")
+            return
+        }
+        val learned = LearnedSizes.lookup(this)
+        val size = learned?.let { it.width to it.height }
+            ?: (state.value.dashWidth to state.value.dashHeight)
+        if (learned == null) {
+            record("还没有车机尺寸，本次按兜底 " + size.first + "×" + size.second + " 测试（够用来验证启动参数是否生效）")
+        }
+        record("测试画面源分辨率" + (size?.let { "（目标 ${it.first}×${it.second}）" } ?: ""))
+        receiver.execute {
+            if (CarLifeProbe.open().size < CarLifeProbe.PORTS.size) {
+                record("端口未就绪，带尺寸启动车联 App…")
+                val launched = CarLifeSource.launchAny(applicationContext, size)
+                record(if (launched == null) "未检测到可启动的车联 App"
+                else "已启动：" + launched.component?.flattenToShortString())
+                repeat(12) {
+                    Thread.sleep(800)
+                    if (CarLifeProbe.open().size == CarLifeProbe.PORTS.size) return@repeat
+                }
+            }
+            val open = CarLifeProbe.open()
+            record("CarLife 端口：" + CarLifeProbe.describe(open))
+            if (open.size < CarLifeProbe.PORTS.size) {
+                record("车联 App 还没开始监听：请手动打开它并进到「车机互联 / 无线连接」界面，再点一次")
+                return@execute
+            }
+            CanvasNegotiation.probe(this, size) { line -> record(line) }
+            record("测试结束：若上面回包等于目标尺寸，说明启动参数被接受；否则只能在该 App 设置里手填")
+        }
+    }
+
     /** 在同一个会话里把「尺寸 × DPI」组合试完，找 CarLife 真正接受的画布。 */
     internal fun probeCanvasNegotiation() {
         if (source != null) {
