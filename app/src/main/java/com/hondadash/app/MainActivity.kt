@@ -164,6 +164,7 @@ class MainActivity : ComponentActivity() {
         var qr by remember { mutableStateOf<QrWifi.Wifi?>(null) }
         var qrError by remember { mutableStateOf<String?>(null) }
         var pendingWifi by remember { mutableStateOf<QrWifi.Wifi?>(null) }
+        var activityPicker by remember { mutableStateOf<List<SenderRouter.ActivityOption>?>(null) }
 
         val wifiPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             val wifi = pendingWifi
@@ -368,6 +369,11 @@ class MainActivity : ComponentActivity() {
                                 Page.SETTINGS -> Settings(
                                     state = state, idle = idle, automatic = automatic, accelerated = accelerated,
                                     onScan = { scan() },
+                                    onPickActivity = {
+                                        activityPicker = SenderRouter.activities(
+                                            this@MainActivity, CarLifeSource.primary(this@MainActivity),
+                                        )
+                                    },
                                     onAutomatic = {
                                         automatic = it
                                         getSharedPreferences("android_updates", MODE_PRIVATE).edit()
@@ -511,6 +517,49 @@ class MainActivity : ComponentActivity() {
                 title = { Text("扫码失败") },
                 text = { Text(message) },
                 confirmButton = { TextButton(onClick = { qrError = null }) { Text("知道了") } },
+            )
+        }
+
+        activityPicker?.let { options ->
+            AlertDialog(
+                onDismissRequest = { activityPicker = null },
+                title = { Text("选择车联页面") },
+                text = {
+                    Column(
+                        Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            "自动打开的页面不对时逐个试；找到能出车联界面的那个后，回来正常启动即可。" +
+                                "带 (private) 的没有导出，系统不允许外部打开。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        options.forEach { option ->
+                            TextButton(
+                                enabled = option.exported,
+                                onClick = {
+                                    val opened = Launch.component(
+                                        this@MainActivity, option.packageName, option.activity, null,
+                                    ) { service?.record(it) }
+                                    service?.record(
+                                        (if (opened) "[SENDER] 已打开 " else "[SENDER] 打不开 ") +
+                                            option.packageName + "/" + option.activity,
+                                    )
+                                    activityPicker = null
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    (if (option.exported) "" else "(private) ") +
+                                        option.activity.substringAfterLast('.'),
+                                )
+                            }
+                        }
+                        if (options.isEmpty()) Text("没有读到可见的 Activity")
+                    }
+                },
+                confirmButton = { TextButton(onClick = { activityPicker = null }) { Text("关闭") } },
             )
         }
     }
@@ -1012,6 +1061,7 @@ class MainActivity : ComponentActivity() {
         automatic: Boolean,
         accelerated: Boolean,
         onScan: () -> Unit,
+        onPickActivity: () -> Unit,
         onAutomatic: (Boolean) -> Unit,
         onAccelerated: (Boolean) -> Unit,
         service: ProjectionService?,
@@ -1193,6 +1243,8 @@ class MainActivity : ComponentActivity() {
                 CarLifeSource.primary(this@MainActivity)?.hint ?: "对准仪表屏幕上的二维码",
                 enabled = idle,
             ) { onScan() }
+            Separator()
+            Item("选择车联页面…", "自动打开不对时逐个试") { onPickActivity() }
             Separator()
             var savedSsid by remember(state.connection) { mutableStateOf(settingsSsid()) }
             Item("上次扫码热点", savedSsid.ifBlank { "无" }, enabled = savedSsid.isNotBlank()) {
@@ -1395,7 +1447,7 @@ class MainActivity : ComponentActivity() {
                 val info = activity.packageManager.getPackageInfo(pkg, android.content.pm.PackageManager.GET_ACTIVITIES)
                 val names = info.activities?.filter { it.exported }?.map { it.name }.orEmpty()
                 service.record("[SENDER] $pkg v${info.versionName ?: "?"} exported Activity：" +
-                    names.take(16).joinToString(", ").ifBlank { "无" })
+                    names.take(80).joinToString(", ").ifBlank { "无" })
             }
         }
         val current = service.state.value

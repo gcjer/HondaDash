@@ -166,8 +166,6 @@ internal object CarWithSender : Sender {
             log("[SENDER] 小米 CarWith（$pkg）未安装")
             return false
         }
-        // 先试车联 App 自己的启动入口（若有）：这是最不容易被 ROM 拦截/改名的主页。
-        if (Launch.app(context, pkg, size, log)) return true
         for (activity in entries) {
             if (Launch.component(context, pkg, activity, size, log)) return true
         }
@@ -240,12 +238,15 @@ internal object CarPlusSender : Sender {
     override val brandKeys = listOf("oppo", "oneplus", "realme", "oplus")
     override val hint = "在「智慧车载」里连接，并把自定义分辨率设成仪表尺寸"
 
-    // OnePlus / OPPO（ColorOS/OxygenOS）上 `CarlifeActivity` 会起 CarLife 内核但可能不显示界面；
-    // 先试「连接方式」页，再退回 CarLife / 车机模式页。四个包名共用同一套类名后缀。
+    // OnePlus/OPPO 实测：`CarlifeActivity` 会启动 CarLife 内核（端口 7/7）但不一定显示界面；
+    // `DriveModeActivity` 是 Car+ 的驾驶模式主页。两个都拉一次：前者起引擎，后者给可见界面。
+    private val bootSuffix = ".CarlifeActivity"
+    private val uiSuffix = ".smartdrive.shell.DriveModeActivity"
     private val entrySuffixes = listOf(
-        ".settings.connect.ConnectTypeRouteActivity",
-        ".CarlifeActivity",
+        ".smartdrive.bluetoothmanager.CarBluetoothActivity",
         ".carmode.CarModeActivity",
+        ".settings.connect.ConnectTypeRouteActivity",
+        ".settings.XGuiPreferenceActivity",
     )
 
     override fun isInstalled(context: Context) = packages.any { Launch.installed(context, it) }
@@ -253,6 +254,10 @@ internal object CarPlusSender : Sender {
     override fun launch(context: Context, size: Pair<Int, Int>?, log: (String) -> Unit): Boolean {
         for (pkg in packages) {
             if (!Launch.installed(context, pkg)) continue
+            val booted = Launch.component(context, pkg, pkg + bootSuffix, size, log)
+            val shown = Launch.component(context, pkg, pkg + uiSuffix, size, log)
+            if (booted || shown) return true
+            if (Launch.app(context, pkg, size, log)) return true
             for (suffix in entrySuffixes) {
                 if (Launch.component(context, pkg, pkg + suffix, size, log)) return true
             }
