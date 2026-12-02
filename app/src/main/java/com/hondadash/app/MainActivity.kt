@@ -58,6 +58,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -863,29 +864,59 @@ class MainActivity : ComponentActivity() {
             }
             Separator()
             var carLifeMenu by remember { mutableStateOf(false) }
+            var carLifeEdit by remember { mutableStateOf<String?>(null) }
             Box {
-                val chosen = if (state.carlifeCanvas == "AUTO") "自动（车机分辨率）" else state.carlifeCanvas
                 Item(
                     "画面源分辨率",
-                    if (state.carLifeCanvasResult.isBlank()) chosen
-                    else state.carLifeCanvasResult + " · 设 " + chosen,
+                    if (state.carlifeCanvas == "AUTO") "自动（车机分辨率）" else "手动 " + state.carlifeCanvas,
                     enabled = !state.carLifeRunning,
                 ) { carLifeMenu = true }
                 DropdownMenu(carLifeMenu, { carLifeMenu = false }) {
-                    listOf(
-                        "AUTO" to "自动（请求车机分辨率）",
-                        "480x640" to "480×640（竖屏预设）",
-                        "800x480" to "800×480",
-                        "1024x600" to "1024×600",
-                        "1280x720" to "1280×720",
-                        "848x480" to "848×480",
-                    ).forEach { (value, title) ->
-                        DropdownMenuItem(text = { Text(title) }, onClick = {
-                            service?.selectCarLifeCanvas(value)
-                            carLifeMenu = false
-                        })
-                    }
+                    DropdownMenuItem(text = { Text("自动（请求车机分辨率）") }, onClick = {
+                        service?.selectCarLifeCanvas("AUTO")
+                        carLifeMenu = false
+                    })
+                    DropdownMenuItem(text = { Text("手动输入…") }, onClick = {
+                        carLifeEdit = if (state.carlifeCanvas == "AUTO") "${state.dashWidth}x${state.dashHeight}"
+                        else state.carlifeCanvas
+                        carLifeMenu = false
+                    })
                 }
+            }
+            carLifeEdit?.let { text ->
+                val parsed = parseCanvas(text)
+                AlertDialog(
+                    onDismissRequest = { carLifeEdit = null },
+                    title = { Text("手动指定画面源分辨率") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedTextField(
+                                value = text,
+                                onValueChange = { carLifeEdit = it },
+                                singleLine = true,
+                                isError = text.isNotBlank() && parsed == null,
+                                label = { Text("宽x高，例如 480x638") },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Text(
+                                "只决定向画面源请求什么尺寸；仪表侧仍然按车机分辨率输出。" +
+                                    "与车机比例一致时画面才满屏无黑边。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(
+                            enabled = parsed != null,
+                            onClick = {
+                                parsed?.let { service?.selectCarLifeCanvas("${it.first}x${it.second}") }
+                                carLifeEdit = null
+                            },
+                        ) { Text("保存") }
+                    },
+                    dismissButton = { TextButton(onClick = { carLifeEdit = null }) { Text("取消") } },
+                )
             }
             Separator()
             var scaleMenu by remember { mutableStateOf(false) }
@@ -1039,6 +1070,17 @@ class MainActivity : ComponentActivity() {
         val app = Intent(Intent.ACTION_VIEW, android.net.Uri.parse("snssdk1128://search?keyword=$keyword"))
         if (runCatching { startActivity(app) }.isSuccess) return
         open(Brand.DOUYIN_URL)
+    }
+
+    /** 解析「宽x高」：64–1920 的偶数，否则返回 null。 */
+    private fun parseCanvas(text: String): Pair<Int, Int>? {
+        val parts = text.trim().lowercase().replace("×", "x").split('x')
+        if (parts.size != 2) return null
+        val width = parts[0].trim().toIntOrNull() ?: return null
+        val height = parts[1].trim().toIntOrNull() ?: return null
+        if (width < 64 || height < 64 || width > 1920 || height > 1920) return null
+        if (width % 2 != 0 || height % 2 != 0) return null
+        return width to height
     }
 
     private fun open(url: String) {
