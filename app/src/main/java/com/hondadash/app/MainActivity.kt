@@ -42,6 +42,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -63,6 +64,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.runtime.Composable
@@ -393,17 +395,27 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun TopBar(page: Page, onBack: () -> Unit, onSettings: () -> Unit) {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 20.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
+        androidx.compose.foundation.layout.Row(
+            Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 8.dp, end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (page == Page.HOME) {
+                Spacer(Modifier.width(12.dp))
                 Text(Brand.NAME, style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold, letterSpacing = (-0.2).sp)
                 Spacer(Modifier.width(10.dp))
                 Text("本田", style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.weight(1f))
+                IconButton(onClick = onSettings) {
+                    Icon(Icons.Outlined.Settings, "设置", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             } else {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回",
+                        tint = MaterialTheme.colorScheme.primary)
+                }
+                Spacer(Modifier.width(2.dp))
                 Text(
                     when (page) {
                         Page.INSTRUMENT -> "仪表"
@@ -414,15 +426,8 @@ class MainActivity : ComponentActivity() {
                     },
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = onBack) { Text("返回") }
-            }
-            Spacer(Modifier.weight(1f))
-            if (page == Page.HOME) {
-                IconButton(onClick = onSettings) {
-                    Icon(Icons.Outlined.Settings, "设置", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+                Spacer(Modifier.weight(1f))
             }
         }
     }
@@ -474,7 +479,6 @@ class MainActivity : ComponentActivity() {
         label: String,
         detail: String? = null,
         enabled: Boolean = true,
-        chevron: Boolean = true,
         trailing: (@Composable () -> Unit)? = null,
         onClick: (() -> Unit)? = null,
     ) {
@@ -482,21 +486,21 @@ class MainActivity : ComponentActivity() {
         androidx.compose.foundation.layout.Row(
             modifier.fillMaxWidth().heightIn(min = 54.dp).padding(horizontal = 20.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            // label 是唯一带权重的子项：尾部（值/开关/箭头）先按自身宽度测量，
+            // 剩下的空间全给 label，够长就不省略，太长才省略号截断。
             Text(
                 label,
-                Modifier.weight(1f, fill = false),
+                Modifier.weight(1f),
                 style = MaterialTheme.typography.bodyLarge,
                 maxLines = 1,
-                softWrap = false,
                 overflow = TextOverflow.Ellipsis,
                 color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
             )
             if (detail != null) {
-                Spacer(Modifier.weight(1f))
                 Text(
                     detail,
+                    Modifier.padding(start = 12.dp).widthIn(max = 132.dp),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.End,
@@ -504,8 +508,11 @@ class MainActivity : ComponentActivity() {
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (trailing != null) trailing()
-            else if (onClick != null) {
+            if (trailing != null) {
+                Spacer(Modifier.width(12.dp))
+                trailing()
+            } else if (onClick != null) {
+                Spacer(Modifier.width(6.dp))
                 Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null,
                     tint = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.size(18.dp))
             }
@@ -743,6 +750,8 @@ class MainActivity : ComponentActivity() {
             Item("版本", BuildConfig.VERSION_NAME) { onAbout() }
             Separator()
             Item("GitHub 项目", "打开") { open(AndroidUpdates.REPO) }
+            Separator()
+            Item("抖音", Brand.DOUYIN_NAME) { openDouyin() }
         }
 
         Text(
@@ -803,6 +812,8 @@ class MainActivity : ComponentActivity() {
             }
         }
         Card {
+            Item("抖音", Brand.DOUYIN_NAME) { openDouyin() }
+            Separator()
             Item("上游项目", "CarWithin") { open(Brand.UPSTREAM) }
             Separator()
             Item("第三方许可", null) {
@@ -823,6 +834,14 @@ class MainActivity : ComponentActivity() {
     }
 
     // ------------------------------------------------------------------ 动作
+
+    /** 先尝试唤起抖音 App 搜索该作者，没装抖音就退到网页搜索。 */
+    private fun openDouyin() {
+        val keyword = android.net.Uri.encode(Brand.DOUYIN_NAME)
+        val app = Intent(Intent.ACTION_VIEW, android.net.Uri.parse("snssdk1128://search?keyword=$keyword"))
+        if (runCatching { startActivity(app) }.isSuccess) return
+        open(Brand.DOUYIN_URL)
+    }
 
     private fun open(url: String) {
         runCatching { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))) }
