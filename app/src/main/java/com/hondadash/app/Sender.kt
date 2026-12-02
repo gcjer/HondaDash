@@ -84,6 +84,19 @@ internal object Launch {
         return false
     }
 
+    /** 有些厂商只暴露一个 action（例如 vivo 的 CARLIFE_WLAN）。 */
+    fun action(
+        context: Context,
+        pkg: String,
+        action: String,
+        size: Pair<Int, Int>?,
+        log: (String) -> Unit,
+    ): Boolean {
+        val intent = Intent(action).setPackage(pkg).addFlags(FLAGS)
+        size?.let { putSize(intent, it.first, it.second) }
+        return start(context, intent, "$pkg（$action）", log)
+    }
+
     fun launcherIntent(context: Context, pkg: String): Intent? =
         runCatching { context.packageManager.getLaunchIntentForPackage(pkg) }.getOrNull()
 
@@ -167,13 +180,15 @@ internal object Launch {
 internal object CarWithSender : Sender {
     override val id = "carwith"
     override val title = "小米 CarWith"
-    override val packages = listOf("com.miui.carlink", "com.xiaomi.carwith", "com.miui.carwith")
+    override val packages = listOf("com.miui.carlink", "com.miui.carwith", "com.xiaomi.carwith")
     override val brandKeys = listOf("xiaomi", "redmi", "poco")
     override val hint = "在小米 CarWith 里进入「CarLife → 无线连接」"
 
     // HyperOS 上 CarLife*Activity 已不存在（实测报 Unable to find explicit activity class），
     // UCarConnectInfoActivity 存在；其余 UCar* 是各版本可能的主页/连接页，失败会被忽略。
     private val entries = listOf(
+        // 小米 CarWith 的投屏入口（MotoLife 用的就是它；1.0.18 旧版没有这个 Activity，会继续往下试）
+        "com.miui.carlink.castfwk.usb.CarlifeAdbActivity",
         "com.carwith.launcher.settings.phone.UCarConnectInfoActivity",
         "com.carwith.launcher.settings.phone.UCarSettingsActivity",
         "com.carwith.launcher.settings.phone.UCarMainActivity",
@@ -217,14 +232,23 @@ internal object CarWithSender : Sender {
 internal object HonorSender : Sender {
     override val id = "honor"
     override val title = "荣耀车联"
-    override val packages = listOf("com.hihonor.auto", "com.baidu.carlife.honor")
+    override val packages = listOf(
+        "com.hihonor.auto", "com.baidu.carlife.honor",
+        "com.hihonor.carlink", "com.hihonor.carplus", "com.honor.carlink",
+    )
     override val brandKeys = listOf("honor", "hihonor")
     override val hint = "在荣耀车联里点「开始连接」，等出桌面再返回"
 
     override fun isInstalled(context: Context) = packages.any { Launch.installed(context, it) }
 
     override fun launch(context: Context, size: Pair<Int, Int>?, log: (String) -> Unit): Boolean {
+        // 荣耀车联无线引导页（MotoLife 的入口），比 ManagerActivity 更直接
         if (Launch.installed(context, "com.hihonor.auto")) {
+            if (Launch.component(
+                    context, "com.hihonor.auto",
+                    "com.hihonor.auto.carlifeplus.connect.wlan.WlanGuideActivity", size, log,
+                )
+            ) return true
             val intent = Intent("com.hihonor.auto.action.CAR_LIFE_MANAGER_VIEW")
                 .setComponent(ComponentName("com.hihonor.auto", "com.hihonor.auto.settings.ManagerActivity"))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
@@ -254,13 +278,33 @@ internal object HonorSender : Sender {
 internal object VivoSender : Sender {
     override val id = "vivo"
     override val title = "vivo 智能车载"
-    override val packages = listOf("com.vivo.car.networking", "com.vivo.carlauncher")
+    override val packages = listOf("com.vivo.car.networking", "com.vivo.carlauncher", "com.vivo.carlink")
     override val brandKeys = listOf("vivo", "iqoo")
     override val hint = "在 vivo 智能车载里开启无线连接"
 
     override fun isInstalled(context: Context) = packages.any { Launch.installed(context, it) }
 
     override fun launch(context: Context, size: Pair<Int, Int>?, log: (String) -> Unit): Boolean {
+        if (Launch.installed(context, "com.vivo.carlauncher")) {
+            // vivo 的无线车联引导：action + 指定 Activity（MotoLife 的入口）
+            if (Launch.action(
+                    context, "com.vivo.carlauncher",
+                    "vivo.carlauncher.intent.action.CARLIFE_WLAN", size, log,
+                )
+            ) return true
+            if (Launch.component(
+                    context, "com.vivo.carlauncher",
+                    "com.vivo.connectguide.activity.connect.CarLifeWlanConnectActivity", size, log,
+                )
+            ) return true
+        }
+        if (Launch.installed(context, "com.vivo.car.networking")) {
+            if (Launch.component(
+                    context, "com.vivo.car.networking",
+                    "com.vivo.car.networking.ui.MainActivity", size, log,
+                )
+            ) return true
+        }
         val pkg = packages.firstOrNull { Launch.installed(context, it) }
         if (pkg == null) {
             log("[SENDER] vivo 智能车载未安装")
@@ -274,7 +318,11 @@ internal object VivoSender : Sender {
 internal object CarPlusSender : Sender {
     override val id = "carplus"
     override val title = "OPPO Car+"
-    override val packages = listOf("com.oplus.ocar", "com.coloros.ocar", "com.oppo.ocar", "com.oplus.car")
+    override val packages = listOf(
+        "com.oplus.ocar", "com.coloros.ocar", "com.oppo.ocar", "com.oplus.car",
+        "com.heytap.carplus", "com.oplus.carplus", "com.coloros.ocs.carlink",
+        "com.oplus.ocs.carlink", "com.heytap.opluscarlink", "com.oplus.carwith",
+    )
     override val brandKeys = listOf("oppo", "oneplus", "realme", "oplus")
     override val hint = "在「智慧车载」里连接，并把自定义分辨率设成仪表尺寸"
 
@@ -312,22 +360,29 @@ internal object CarPlusSender : Sender {
 internal object CarLifeSender : Sender {
     override val id = "carlife"
     override val title = "百度 CarLife+"
-    override val packages = listOf("com.baidu.carlife", "com.baidu.carlife.custom")
+    override val packages = listOf(
+        "com.baidu.carlife", "com.baidu.carlife.custom",
+        "com.baidu.carlife.xiaomi", "com.baidu.carlife.vivo",
+        "com.baidu.carlife.oppo", "com.baidu.carlife.honor",
+    )
     override val brandKeys = emptyList<String>()
     override val hint = "打开百度 CarLife 并进入「车机互联」"
 
     override fun isInstalled(context: Context) = packages.any { Launch.installed(context, it) }
 
     override fun launch(context: Context, size: Pair<Int, Int>?, log: (String) -> Unit): Boolean {
-        val pkg = packages.firstOrNull { Launch.installed(context, it) }
-        if (pkg == null) {
+        val installed = packages.filter { Launch.installed(context, it) }
+        if (installed.isEmpty()) {
             log("[SENDER] 百度 CarLife 未安装")
             return false
         }
         // 参考实现的顺序：先走 App 启动入口（通常会闪一下、启动 CarLife 内核后自己返回），
         // 不行再点名 CarlifeActivity，最后按 Activity 名打分。
-        if (Launch.app(context, pkg, size, log)) return true
-        if (Launch.component(context, pkg, "com.baidu.carlife.CarlifeActivity", size, log)) return true
-        return Launch.best(context, pkg, size, log)
+        for (pkg in installed) {
+            if (Launch.app(context, pkg, size, log)) return true
+            if (Launch.component(context, pkg, "com.baidu.carlife.CarlifeActivity", size, log)) return true
+            if (Launch.best(context, pkg, size, log)) return true
+        }
+        return false
     }
 }
