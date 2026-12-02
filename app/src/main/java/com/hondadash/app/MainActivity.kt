@@ -810,6 +810,8 @@ class MainActivity : ComponentActivity() {
             Item("CarLife 端口", if (probing) "探测中…" else ports, enabled = !probing) { onProbePorts() }
             Separator()
             Item("尝试进入 CarLife", "逐个入口试", enabled = service != null) { onEnterCarLife() }
+            Separator()
+            Item("探测 CarLife 画布", "找可用的竖屏尺寸", enabled = service != null) { service?.probeCanvas() }
         }
 
         Section("更新")

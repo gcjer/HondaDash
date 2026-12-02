@@ -184,6 +184,21 @@ class ProjectionService : Service() {
     }
 
     /** 清空日志：文件 + 内存列表 + 历史导出文件，全都清掉，然后留一条"已清空"。 */
+    /** 逐个请求候选画布，把 CarLife 真正接受的尺寸记下来。 */
+    internal fun probeCanvas() {
+        record("开始探测 CarLife 画布（需要 Car+ 已在运行，约 20~30 秒）")
+        receiver.execute {
+            runCatching {
+                CanvasProbe.probe(this) { line -> record(line) }
+            }.onFailure { record("画布探测失败：" + (it.message ?: it.javaClass.simpleName)) }
+            record("画布探测结束，当前使用：" + CarLifeCanvases.preferred(
+                this,
+                HondaProfile.profile.width(),
+                HondaProfile.profile.height(),
+            ).let { it.first.toString() + "×" + it.second })
+        }
+    }
+
     internal fun clearLogs() {
         Diagnostics.clear(this)
         mutableState.update { it.copy(logs = emptyList()) }
@@ -232,11 +247,16 @@ class ProjectionService : Service() {
         if (source != null) return
         if (state.value.testPattern) stopOutput()
         keepRunning()
-        // 向 CarLife 申请的画布优先用上一次学到的仪表尺寸（例如 480×638），
-        // 这样 CarLife 有机会按竖屏排版；拿不到学习值才用兜底 480×640。
+        // 向 CarLife 申请的画布：优先用「画布探测」实测被接受的尺寸（CarLife 只认白名单），
+        // 没有实测结果时，仪表尺寸若在白名单内就用它，否则兜底 848×480。
         val learned = LearnedSizes.lookup(this)
-        val canvasWidth = learned?.width ?: HondaProfile.profile.width()
-        val canvasHeight = learned?.height ?: HondaProfile.profile.height()
+        val canvas = CarLifeCanvases.preferred(
+            this,
+            learned?.width ?: HondaProfile.profile.width(),
+            learned?.height ?: HondaProfile.profile.height(),
+        )
+        val canvasWidth = canvas.first
+        val canvasHeight = canvas.second
         val session = CarLifeSession(canvasWidth, canvasHeight, state.value.fps)
         source = session
         autoOutput = withInstrument
