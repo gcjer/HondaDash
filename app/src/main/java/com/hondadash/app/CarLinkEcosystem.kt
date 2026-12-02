@@ -46,13 +46,13 @@ internal object CarLinkEcosystem {
         Entry("com.miui.carlink", "小米 CarWith", Kind.ICCOA, true,
             "可用。CarWith 内置 CarLife 内核：打开后进「CarLife → 无线连接」，用「CarLife 端口」确认 7/7"),
         Entry("com.hihonor.auto", "荣耀车联", Kind.ICCOA, true,
-            "可用。荣耀车联内置 CarLife 内核：点「开始连接」，等出桌面再返回"),
+            "待实机验证：荣耀车联是否内置 CarLife 内核取决于机型和版本。点「开始连接」后，用「诊断车联」看是否 7/7"),
         Entry("com.baidu.carlife.honor", "CarLife+ 荣耀版", Kind.CARLIFE, true,
-            "可用。但单独启动只有欢迎页，出画面必须从「荣耀车联」进入"),
+            "待实机验证。CarLife+ 荣耀版单独启动只有欢迎页，出画面必须从「荣耀车联」进入"),
         Entry("com.vivo.car.networking", "vivo 智能车载（Jovi InCar）", Kind.ICCOA, true,
-            "可用（待实机确认）。开启无线连接后用「CarLife 端口」看是否 7/7"),
+            "待实机验证：开启无线连接后用「诊断车联」看是否 7/7"),
         Entry("com.vivo.carlauncher", "vivo 车载 launcher", Kind.ICCOA, true,
-            "可用（待实机确认）。与 com.vivo.car.networking 配套"),
+            "待实机验证。与 com.vivo.car.networking 配套"),
         Entry("com.huawei.hicar", "华为 HiCar", Kind.HICAR, false,
             "华为私有协议 + 需华为认证 SDK，无法实现"),
         Entry("com.huawei.auto", "华为 HiCar（旧包名）", Kind.HICAR, false,
@@ -76,8 +76,8 @@ internal object CarLinkEcosystem {
                 }
             }
             appendLine("说明：本应用对接的是 CarLife 的 HU 侧协议。判断某车联 App 能否用，看它内部有没有 CarLife 内核：" +
-                "有（OPPO Car+、小米 CarWith、荣耀车联已验证）就能连，没有（纯 ICCOA / HiCar）就不行。" +
-                "验证方法：「车联端口」是否 7/7。")
+                "目前只有 OPPO Car+ 在实机验证过；小米 CarWith / 荣耀车联 / vivo 智能车载需用「诊断车联」确认是否 7/7。" +
+                "HiCar 与纯 ICCOA 不带 CarLife 内核，无法使用。")
         }.trim()
     }
 

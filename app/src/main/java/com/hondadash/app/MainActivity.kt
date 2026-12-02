@@ -169,6 +169,7 @@ class MainActivity : ComponentActivity() {
         var qrError by remember { mutableStateOf<String?>(null) }
         var pendingWifi by remember { mutableStateOf<QrWifi.Wifi?>(null) }
         var activityPicker by remember { mutableStateOf<List<SenderRouter.ActivityOption>?>(null) }
+        var diagnosing by remember { mutableStateOf(false) }
 
         val wifiPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             val wifi = pendingWifi
@@ -183,6 +184,40 @@ class MainActivity : ComponentActivity() {
                     target.connectScanned(wifi)
                     openCarLife(this@MainActivity, target)
                 }
+            }
+        }
+
+        fun diagnoseCarLife() {
+            if (diagnosing) return
+            diagnosing = true
+            lifecycleScope.launch {
+                val open = withContext(Dispatchers.IO) { CarLifeProbe.open() }
+                val owner = withContext(Dispatchers.IO) { CarLifeProbe.ownerLabel(this@MainActivity) }
+                diagnosing = false
+                val sender = CarLifeSource.primary(this@MainActivity)
+                launchHint = LaunchHint(
+                    "车联诊断",
+                    buildString {
+                        appendLine("端口：" + CarLifeProbe.describe(open))
+                        appendLine("监听者：" + owner)
+                        appendLine()
+                        appendLine(
+                            when {
+                                open.size == CarLifeProbe.PORTS.size ->
+                                    "✅ 7/7：这个车联 App 带 CarLife 内核，可以使用。"
+                                open.isEmpty() ->
+                                    "❌ 0/7：没有 CarLife 内核，或还没进入「无线连接」页。"
+                                else ->
+                                    "⚠️ 只开了 " + open.size + "/7：可能还在启动，或端口被别的 App 占用。"
+                            },
+                        )
+                        appendLine()
+                        append("当前来源：" + (sender?.title ?: "未检测到") + "。HiCar / 纯 ICCOA 不在此列，无法使用。")
+                    },
+                    if (projection != null) {
+                        { projection?.let { openCarLife(this@MainActivity, it) } }
+                    } else null,
+                )
             }
         }
 
@@ -378,6 +413,7 @@ class MainActivity : ComponentActivity() {
                                             this@MainActivity, CarLifeSource.primary(this@MainActivity),
                                         )
                                     },
+                                    onDiagnose = { diagnoseCarLife() },
                                     onAutomatic = {
                                         automatic = it
                                         getSharedPreferences("android_updates", MODE_PRIVATE).edit()
@@ -1085,6 +1121,7 @@ class MainActivity : ComponentActivity() {
         accelerated: Boolean,
         onScan: () -> Unit,
         onPickActivity: () -> Unit,
+        onDiagnose: () -> Unit,
         onAutomatic: (Boolean) -> Unit,
         onAccelerated: (Boolean) -> Unit,
         service: ProjectionService?,
@@ -1268,6 +1305,7 @@ class MainActivity : ComponentActivity() {
             ) { onScan() }
             Separator()
             Item("选择车联页面…", "自动打开不对时逐个试") { onPickActivity() }
+            Item("诊断车联", "看端口 7/7 与监听者") { onDiagnose() }
             Separator()
             var savedSsid by remember(state.connection) { mutableStateOf(settingsSsid()) }
             Item("上次扫码热点", savedSsid.ifBlank { "无" }, enabled = savedSsid.isNotBlank()) {
