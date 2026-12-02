@@ -2,7 +2,9 @@
 
 **简体中文** · [English](README.en.md)
 
-在安卓手机上运行**本机 CarLife**（OPPO Car+ 内的车联组件），把画面通过 **Wi-Fi Direct** 投送到仪表，并把仪表/车机上的触摸回传给 CarLife。本项目是 [CarWithin](https://github.com/xmz28/CarWithin) 安卓端的**本田向二次开发分支**：换皮、换包名、去掉上游的赞赏与自更新渠道，保留全部协议实现，并补上了自用签名、CI 与发布流程。
+在安卓手机上运行**本机 CarLife**（OPPO Car+ 内的车联组件），把画面投送到**本田仪表**，并把仪表上的触摸回传给 CarLife。
+
+本项目是 [CarWithin](https://github.com/xmz28/CarWithin) 安卓端的**本田专用分支**：只保留本田 PXC（EasyConn）通道，输出可选**五羊本田**与**新大洲本田**；九号、台铃、极核以及 Wi-Fi Direct 相关代码已全部移除。
 
 > 代码沿用上游的 **AGPL-3.0**。分发本项目的修改版时，必须同样以 AGPL-3.0 提供完整源码。来源与改动说明见 [UPSTREAM.md](UPSTREAM.md)。
 
@@ -11,6 +13,7 @@
 | 项 | 上游 CarWithin Android | 本分支 HondaDash |
 |---|---|---|
 | 应用名 / 包名 | CarWithin / `com.xmz28.carwithin` | HondaDash / `com.hondadash.app` |
+| 支持的仪表 | 九号 5/7/4.3 寸、台铃 4.3 寸、极核 6.2 寸 | **仅本田**：五羊本田、新大洲本田 |
 | 命名空间 | `com.example.carwithin` | `com.hondadash.app` |
 | 主题色 / 图标 | 蓝紫系 | 本田红 `#CC0000` + 自绘速度箭头标 |
 | 赞赏、抖音入口 | 有 | 已移除 |
@@ -33,16 +36,15 @@
 4. 本田仪表不用扫描：先在系统 Wi-Fi 里**加入仪表热点**，再在「当前输出」里点「连接当前 Wi-Fi 上的仪表」，然后在仪表上打开投屏页面。
 5. 没画面时，先在「当前输出」里推**动态测试图**，用来区分「编码/网络问题」和「CarLife 问题」。
 
-「设置 → 画面帧率」可选 20 / 25 / 30 FPS（作用于本机 CarLife 与九号 5 寸；其他仪表用各自预设）。
+「设置 → 画面帧率」可选 20 / 25 / 30 FPS，决定向本机 CarLife 申请的**画布帧率**；投给仪表的尺寸与帧率以仪表协商结果为准。
 
 ## 兼容性（继承自上游，未重新验证）
 
 | 设备或功能 | 验证范围 |
 |---|---|
 | OPPO PHB110，Android 16 | 上游已验证本机 CarLife 出画与触控 |
-| 九号 5 寸 / 7 寸 / 4.3 寸 | 5 寸已验证；7 寸、4.3 寸为实验模式 |
-| 台铃 4.3 寸、极核 6.2 寸 | 已接入协议预设，待真机验证 |
-| **五羊本田 / 新大洲本田（PXC）** | 已接入协议与交互（NWF125 的尺寸上限、SN 校验、首帧前缀、触摸回传），**待真机验证** |
+| 五羊本田（NWF125 等） | 协议按 iOS 端实车抓包实现（480×638 → 回 480×624、SN 校验、首帧 8 字节前缀、触摸回传），**待本机真机验证** |
+| 新大洲本田 | 同一套 PXC 协议，尺寸自动跟随仪表上报，**待真机验证** |
 | 本田两轮 TFT（RoadSync / BLE） | 不支持，属于另一条 BLE 技术路线，见 [docs/HONDA-ADAPTATION.md](docs/HONDA-ADAPTATION.md) |
 
 最关键的前置条件：**手机必须自带可用的 CarLife 组件**（首版以 OPPO Car+ 为测试环境）。HondaDash 干的是「假装车机」去连本机 `127.0.0.1` 上的 CarLife，其他品牌的手机/车联组件需要单独验证。
@@ -81,14 +83,14 @@ app/src/main/java/com/hondadash/app/
 ├── MainActivity.kt          Compose 单 Activity 全部界面
 ├── Brand.kt                 品牌/仓库常量（改品牌先看这里）
 ├── ProjectionService.kt     前台服务、状态机、CarLife 会话编排
-├── MirrorSession.java       编码 + 分包发送主循环
-├── InstrumentOutput.kt      仪表型号枚举 + 预览帧源
-├── StreamProfile.java       分辨率/帧率/码率/传输方式
-├── DeviceCatalog.java       仪表名正则
-├── P2pController.java       Wi-Fi Direct
-├── Kcp.java                 ikcp 移植（九号 7 寸）
-├── TailingConnection.java   台铃 / 极核 PXC TCP 会话
-├── *Protocol.java           三种私有线格式
+├── MirrorSession.java       协商 → 编码 → 逐帧发送主循环
+├── InstrumentOutput.kt      两款本田型号 + 预览帧源
+├── StreamProfile.java       画布/帧率/码率/尺寸上限
+├── HondaMedia.java          仪表媒体配置解析与回包
+├── PxcConnection.java       本田 PXC 会话（控制/媒体/视频三通道）
+├── PxcProtocol.java         PXC 线格式
+├── WifiRoute.java           取当前 Wi-Fi 的本机地址与网关
+├── Route.java               仪表路由
 └── vendor/carlife/CarLifeLink.java   CarLife HU 协议栈
 tools/                      品牌图标生成、update.json 生成
 docs/                       适配笔记

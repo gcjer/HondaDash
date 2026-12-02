@@ -21,7 +21,7 @@ grep -rl "com\.hondadash\.app" --include=*.kt --include=*.java --include=*.xml -
 mkdir -p app/src/main/java/$(echo $NEW | tr . /)   # 再 mv 三个源码目录（main/test/androidTest）
 ```
 
-改包名会导致**已装设备的设置、已保存仪表 MAC、台铃身份密钥全部丢失**（都按包名存 SharedPreferences），
+改包名会导致**已装设备的设置、仪表型号选择、本机 RSA 投屏身份（`pxc_identity`）全部丢失**（都按包名存 SharedPreferences），
 只用 `applicationId` 而不改命名空间可以避免一部分麻烦，但同样会变成一个新应用。
 
 ## 2. 图标

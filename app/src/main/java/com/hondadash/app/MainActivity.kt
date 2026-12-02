@@ -1,12 +1,10 @@
 package com.hondadash.app
 
-import android.Manifest
 import android.app.Activity
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
-import android.content.pm.PackageManager
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.os.Build
@@ -16,7 +14,6 @@ import android.view.MotionEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -111,11 +108,6 @@ class MainActivity : ComponentActivity() {
             projection = null
         }
     }
-    private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        if (hasWifiPermission()) projection?.scan()
-        else projection?.record("请授予附近 Wi-Fi 设备或精确位置权限，然后重新扫描")
-    }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -291,7 +283,7 @@ class MainActivity : ComponentActivity() {
                                             }
                                         }
                                     }
-                                    Text("用于本机 CarLife 与九号 5 寸。其他仪表使用各自的投屏预设。",
+                                    Text("本机 CarLife 画布帧率。投给仪表的尺寸与帧率由仪表协商决定。",
                                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -339,7 +331,7 @@ class MainActivity : ComponentActivity() {
                                     Setting(Icons.Outlined.Info, Indigo, "上游项目", "CarWithin", external = true) { open(Brand.UPSTREAM) }
                                     Rule()
                                     Setting(Icons.Outlined.Info, Indigo, "第三方许可") {
-                                        val text = listOf("CarNine-NOTICE.txt", "KCP-LICENSE.txt").joinToString("\n\n") { file ->
+                                        val text = listOf("CarNine-NOTICE.txt").joinToString("\n\n") { file ->
                                             assets.open("licenses/$file").bufferedReader().use { it.readText() }
                                         }
                                         result = UpdateResult("第三方许可", text, url = "https://github.com/xiaolu5hao/CarNine-Ninebot/blob/main/LICENSE")
@@ -469,7 +461,7 @@ class MainActivity : ComponentActivity() {
                     onClick = {
                         if (state.carLifeRunning) service.stopCarLife()
                         else {
-                            service.startCarLife(withInstrument = true, canReconnect = hasWifiPermission())
+                            service.startCarLife(withInstrument = true)
                             openCarPlus(this@MainActivity, service)
                         }
                     },
@@ -511,21 +503,9 @@ class MainActivity : ComponentActivity() {
             Rule()
             Setting(Icons.Outlined.CheckCircle, Blue, state.connection)
             if (!state.connected && !state.connecting) {
-                if (state.model == InstrumentModel.HONDA) {
-                    Rule()
-                    Setting(Icons.Outlined.Share, Indigo, "连接当前 Wi-Fi 上的仪表",
-                        "先在系统设置加入仪表热点", onClick = service::connectWifi)
-                } else {
-                    Rule()
-                    Setting(Icons.Outlined.Search, Blue, "扫描仪表", onClick = ::scan)
-                    state.peers.filter { state.model.matches(it.deviceName) }
-                        .sortedBy { it.deviceName.orEmpty() }.forEach { device ->
-                            Rule()
-                            Setting(ImageVector.vectorResource(R.drawable.ic_output_screen), Indigo, device.deviceName.orEmpty(), device.deviceAddress.orEmpty()) {
-                                service.connect(device)
-                            }
-                        }
-                }
+                Rule()
+                Setting(Icons.Outlined.PlayArrow, Indigo, "连接当前 Wi-Fi 上的仪表",
+                    "先在系统设置加入仪表热点", onClick = service::connectWifi)
             }
             if (state.connected || state.connecting) {
                 Rule()
@@ -546,9 +526,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         Text(
-            if (state.model == InstrumentModel.HONDA)
-                "本田仪表自己开热点：先在系统 Wi-Fi 里加入仪表热点（如 NWF125 的 SSID），再回到这里点「连接当前 Wi-Fi 上的仪表」，仪表上打开投屏页面即可。"
-            else "让仪表进入投屏模式，再扫描并选择对应设备。",
+            "本田仪表自己开热点：先在系统 Wi-Fi 里加入仪表热点（如 NWF125 的 SSID），再回到这里点\u300c连接当前 Wi-Fi 上的仪表\u300d，仪表上打开投屏页面即可。",
             Modifier.padding(horizontal = 8.dp),
             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
         )
@@ -559,20 +537,6 @@ class MainActivity : ComponentActivity() {
             .onFailure { android.widget.Toast.makeText(this, "找不到可打开此链接的应用", android.widget.Toast.LENGTH_SHORT).show() }
     }
 
-
-    private fun hasWifiPermission(): Boolean {
-        val permission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES
-        else Manifest.permission.ACCESS_FINE_LOCATION
-        return checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
-    }
-
-    private fun scan() {
-        if (hasWifiPermission()) projection?.scan()
-        else permissions.launch(
-            if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES)
-            else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
-        )
-    }
 
     override fun onDestroy() {
         if (bound) unbindService(connection)

@@ -7,22 +7,13 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 
+/** 只保留两款本田仪表。尺寸上限写在各自的 StreamProfile 里，换车型改那里即可。 */
 internal enum class InstrumentModel(val title: String, val profile: StreamProfile) {
-    NINEBOT_FIVE("九号 5 寸", StreamProfile.defaults()),
-    NINEBOT_SEVEN("九号 7 寸（实验）", StreamProfile.sevenInch()),
-    TAILING("台铃 4.3 寸", StreamProfile.tailing43()),
-    ZEEHO("极核 6.2 寸", StreamProfile.zeeho62()),
-    NINEBOT_JPEG("九号 4.3 寸（实验）", StreamProfile.jpeg43()),
-    /** 五羊本田 / 新大洲本田：仪表开热点、手机加入，走 PXC（TCP 10920/10921/10922 + 10930 探测）。 */
-    HONDA("五羊本田 / 新大洲本田", StreamProfile.honda());
+    /** 五羊本田（NWF125 等）：仪表上报 480×638，显示缓冲约 432×528，回包限死 480×624。 */
+    WUYANG_HONDA("五羊本田", StreamProfile.wuyang()),
 
-    fun matches(name: String?) = when (this) {
-        NINEBOT_SEVEN -> name?.matches(Regex("DIRECT-[A-Za-z0-9]{8}")) == true
-        TAILING -> DeviceCatalog.tailingCandidate(name)
-        ZEEHO -> DeviceCatalog.zeehoCandidate(name)
-        HONDA -> DeviceCatalog.hondaCandidate(name)
-        else -> DeviceCatalog.ninebotCandidate(name)
-    }
+    /** 新大洲本田：尺寸未实测，回包跟随仪表上报（自动）。 */
+    SUNDIRO_HONDA("新大洲本田", StreamProfile.sundiro()),
 }
 
 /** The decoder owns its input bitmap. Copy once only for an active instrument output. */
@@ -54,11 +45,11 @@ internal class VideoPreview {
     fun source(profile: StreamProfile): MirrorSession.FrameSource = object : MirrorSession.FrameSource {
         private var drawn = -1L
         private var fresh = false
-        private var updates = 0L
         private val area = RectF()
 
-        /** 本田仪表会协商出和预设不同的尺寸，排版用协商后的实际画布。 */
-        @Volatile private var canvasProfile: StreamProfile = profile
+        /** 编码器画布按仪表协商结果，可能与预设不同，所以排版也用协商后的尺寸。 */
+        @Volatile
+        private var canvasProfile: StreamProfile = profile
 
         override fun layout(profile: StreamProfile) {
             canvasProfile = profile
@@ -73,7 +64,6 @@ internal class VideoPreview {
                 canvas.drawBitmap(picture, null, area, this@VideoPreview.paint)
                 drawn = serial
                 fresh = true
-                updates++
             }
             true
         }
@@ -81,28 +71,28 @@ internal class VideoPreview {
         override fun hasFreshFrame(): Boolean = synchronized(this@VideoPreview) {
             bitmap != null && (drawn != serial || fresh)
         }
+
         override fun freshFrame() = fresh
-        override fun freshFrames() = updates
         override fun submitted() { fresh = false }
     }
 }
 
 internal class InstrumentOutput(
     context: Context,
-    route: P2pController.Route,
+    route: Route,
     profile: StreamProfile,
     preview: VideoPreview?,
     onStatus: (String) -> Unit,
     onLog: (String) -> Unit,
     onFinished: () -> Unit,
 ) {
-    private val session = MirrorSession(context, route, null, false, profile, preview?.source(profile), object : MirrorSession.Listener {
+    private val session = MirrorSession(context, route, profile, preview?.source(profile), object : MirrorSession.Listener {
         override fun log(message: String) {
             if (!message.startsWith("FPS：") && !message.startsWith("手机耗时") &&
                 !message.startsWith("新来源帧") && !message.startsWith("封包/发送") &&
-                !message.startsWith("节奏：") && !message.startsWith("RTCP #") &&
-                !message.startsWith("KCP待确认")) onLog(message)
+                !message.startsWith("节奏：")) onLog(message)
         }
+
         override fun stats(message: String) = onStatus(message)
         override fun finished() = onFinished()
     })
@@ -110,12 +100,7 @@ internal class InstrumentOutput(
     fun run() = session.run()
     fun stop() = session.stop()
 
-    /** 仪表触摸回传（本田 PXC 在媒体通道上报）。 */
+    /** 仪表触摸回传（在媒体通道上报，命令 32）。 */
     fun touchSink(sink: MirrorSession.TouchSink) = session.touchSink(sink)
 
-    companion object {
-        const val WIDTH = 848
-        const val HEIGHT = 480
-        const val FPS = 20
-    }
 }

@@ -20,7 +20,4 @@ public final class FramePacing {
         long interval=intervalMs(fps);
         return now-due>interval/2?now+interval:due+interval;
     }
-    public static int captureEdge(StreamProfile profile) {
-        return profile.scale()==StreamProfile.Scale.CROP?1280:Math.min(1280,Math.max(640,Math.max(profile.width(),profile.height())));
-    }
 }

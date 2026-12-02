@@ -14,10 +14,6 @@ public class FramePacingTest {
     @Test public void slowDecodingDoesNotQueueCatchupBurst() {
         assertEquals(1,FramePacing.delayMs(100,180,30));
     }
-    @Test public void captureFitsOutputWhileCropKeepsOversampling() {
-        assertEquals(848,FramePacing.captureEdge(StreamProfile.defaults()));
-        assertEquals(1280,FramePacing.captureEdge(new StreamProfile(848,480,30,1500000,0,StreamProfile.Scale.CROP)));
-    }
     @Test(expected=IllegalArgumentException.class) public void invalidFpsRejected() {FramePacing.intervalMs(0);}
     @Test public void lateFreshFrameIsNotHeldBehindAnUnnecessaryDuplicate() {
         // Last submit 100ms, next slot 150ms, new video picture arrives at 158ms.

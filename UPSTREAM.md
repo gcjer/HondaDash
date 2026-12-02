@@ -32,6 +32,27 @@ git diff --stat bb3d1e9:android app     # 对比基线
    `.github/workflows/android.yml`（构建 + 打 tag 自动发布 APK 与 `update.json`）。
 6. 文档重写（README / BRANDING / HONDA-ADAPTATION），保留上游第三方声明。
 
+## 0.2.0 起：本田通道移植
+
+按 iOS 端 [CarWithin-wuyang](https://github.com/gcjer/CarWithin-wuyang) 的 `App/PxcConnection.swift`
+（官方 App 实车抓包）实现五羊本田 / 新大洲本田的 PXC 投屏，见 `PxcConnection` / `HondaMedia` /
+`PxcProtocol` / `WifiRoute` / `MirrorSession`。
+
+## 0.3.0 起：只保留本田
+
+为了让代码和产品边界一致，删除了本分支用不到的全部上游实现：
+
+| 已删除 | 原用途 |
+|---|---|
+| `P2pController` / `Target` / `DeviceCatalog` | Wi-Fi Direct 扫描、设备身份核对、型号名正则 |
+| `Kcp` | 九号 7 寸的可靠 UDP 层 |
+| `NinebotProtocol` / `NinebotJpegProtocol` | 九号私有 RTP / JPEG-RTP 线格式 |
+| `TailingConnection` / `TailingProtocol` | 台铃 / 极核 PXC 分支（本田分支改名为 `PxcConnection` / `PxcProtocol`） |
+| `StreamProfile` 的多传输枚举、`Kcp`/JPEG 相关测试 | 多仪表预设 |
+
+保留：`CarLifeLink`（本机 CarLife 的 HU 协议栈）、`H264Decoder`、`SurfaceAvcDecoder`、`Avc`、
+`GpuEncoderSurface`、`FramePacing`、`TestPattern`、`AndroidUpdates`，以及它们对应的测试。
+
 ## 保留的第三方许可
 
 - CarNine（Apache-2.0）：CarLife 会话、软件解码模块来源。
