@@ -30,6 +30,8 @@ public final class MirrorSession {
         void log(String message);
         void stats(String message);
         void finished();
+        /** 仪表真正开始拉帧之后回报协商尺寸，用于自动学习。 */
+        default void learned(int width, int height, String huid, String name) {}
     }
 
     public interface FrameSource {

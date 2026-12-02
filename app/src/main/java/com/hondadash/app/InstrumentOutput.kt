@@ -85,6 +85,7 @@ internal class InstrumentOutput(
     onStatus: (String) -> Unit,
     onLog: (String) -> Unit,
     onFinished: () -> Unit,
+    onLearned: (Int, Int, String, String) -> Unit = { _, _, _, _ -> },
 ) {
     private val session = MirrorSession(context, route, profile, preview?.source(profile), object : MirrorSession.Listener {
         override fun log(message: String) {
@@ -95,6 +96,8 @@ internal class InstrumentOutput(
 
         override fun stats(message: String) = onStatus(message)
         override fun finished() = onFinished()
+        override fun learned(width: Int, height: Int, huid: String, name: String) =
+            onLearned(width, height, huid, name)
     })
 
     fun run() = session.run()

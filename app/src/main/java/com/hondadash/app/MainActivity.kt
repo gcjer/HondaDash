@@ -355,6 +355,18 @@ class MainActivity : ComponentActivity() {
                                         service?.startCarLife()
                                     }
                                 }
+                                Group("诊断") {
+                                    Setting(Icons.Outlined.Share, Indigo, "导出日志并分享", "文本文件",
+                                        enabled = service != null) { service?.exportDiagnostics() }
+                                    Rule()
+                                    Setting(Icons.Outlined.Refresh, Blue, "清除日志", enabled = service != null) {
+                                        service?.let { Diagnostics.clear(it) }
+                                        service?.record("日志已清除")
+                                    }
+                                    Rule()
+                                    Setting(Icons.Outlined.Close, Red, "清除学习尺寸", state.learned.ifBlank { "暂无记录" },
+                                        enabled = service != null) { service?.clearLearned() }
+                                }
                                 Group("连接日志") {
                                     if (state.logs.isEmpty()) Text("暂无日志", Modifier.padding(16.dp))
                                     else state.logs.forEach { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
@@ -501,6 +513,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
             Rule()
+            Setting(Icons.Outlined.Info, Indigo, "已学习尺寸", state.learned.ifBlank { "连接后自动学习" })
+            Rule()
             Setting(Icons.Outlined.CheckCircle, Blue, state.connection)
             if (!state.connected && !state.connecting) {
                 Rule()
@@ -543,16 +557,24 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
+    /**
+     * 打开本机车联界面。默认目标就是 OPPO Car+（`com.oplus.ocar`），
+     * 依次尝试「CarLife 活动 → Car+ 启动入口 → 百度 CarLife OPPO 版」，
+     * 并把实际命中的组件写进日志，方便判断这台手机到底装的是哪家组件。
+     */
     private fun openCarPlus(activity: Activity, service: ProjectionService) {
-        val carPlus = "com.oplus.ocar"
-        val direct = Intent().setComponent(ComponentName(carPlus, "$carPlus.CarlifeActivity"))
-        if (runCatching { activity.startActivity(direct) }.isSuccess) return
-        val menu = packageManager.getLaunchIntentForPackage(carPlus)
-        if (menu != null && runCatching { activity.startActivity(menu) }.isSuccess) {
-            service.record("已打开 Car+，请进入 CarLife 连接界面")
-        } else {
-            service.record("无法直接打开 Car+，请从系统车联界面手动进入 CarLife")
+        val candidates = listOfNotNull(
+            Intent().setComponent(ComponentName("com.oplus.ocar", "com.oplus.ocar.CarlifeActivity")),
+            packageManager.getLaunchIntentForPackage("com.oplus.ocar"),
+            packageManager.getLaunchIntentForPackage("com.baidu.carlife.oppo"),
+        )
+        for (intent in candidates) {
+            if (runCatching { activity.startActivity(intent) }.isSuccess) {
+                service.record("已打开车联界面：" + intent.component?.flattenToShortString())
+                return
+            }
         }
+        service.record("未找到可打开的本机车联组件（默认 OPPO Car+），请从系统车联界面手动进入 CarLife")
     }
 }
 

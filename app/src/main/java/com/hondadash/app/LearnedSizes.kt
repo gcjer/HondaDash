@@ -1,0 +1,71 @@
+package com.hondadash.app
+
+/**
+ * 仪表尺寸的自动学习记录。
+ *
+ * <p>只有「仪表真的开始拉帧」之后才写入——协商成功但没出画的比例可能是错的。
+ * 记录按「型号 + 仪表 HUID」保存，多台车机互不污染；下次连接时把它当作回包尺寸上限，
+ * 于是换车机不需要改代码，同一台车机也不会因为偶发上报异常而永久变错（可清除）。
+ */
+internal object LearnedSizes {
+    private const val PREFS = "pxc_learned"
+
+    data class Learned(val model: String, val huid: String, val name: String, val width: Int, val height: Int, val at: Long)
+
+    /** 记录格式：宽x高，例如 480x624。 */
+    fun format(width: Int, height: Int) = "${width}x$height"
+
+    /** 解析并校验：偶数、64–1920；任何不合规都返回 null（宁可不学，也不学坏）。 */
+    fun parse(text: String?): Pair<Int, Int>? {
+        if (text == null) return null
+        val parts = text.trim().lowercase().split('x')
+        if (parts.size != 2) return null
+        val width = parts[0].toIntOrNull() ?: return null
+        val height = parts[1].toIntOrNull() ?: return null
+        if (width < 64 || height < 64 || width > 1920 || height > 1920) return null
+        if (width % 2 != 0 || height % 2 != 0) return null
+        return width to height
+    }
+
+    /**
+     * 把学习到的尺寸套进预设：只收紧、不放大，并保证构造校验通过（上限 ≤ 预设画布）。
+     * 预设没有上限（0）时保持「自动跟随仪表」，不做收紧。
+     */
+    fun cap(base: StreamProfile, learned: Pair<Int, Int>?): StreamProfile {
+        if (learned == null || base.capWidth() == 0) return base
+        val width = minOf(learned.first, base.width()) and 1.inv()
+        val height = minOf(learned.second, base.height()) and 1.inv()
+        if (width < 64 || height < 64) return base
+        return runCatching {
+            StreamProfile(base.width(), base.height(), base.fps(), base.bitrate(), width, height, base.scale())
+        }.getOrDefault(base)
+    }
+
+    fun remember(context: android.content.Context, model: String, huid: String, name: String, width: Int, height: Int) {
+        if (parse(format(width, height)) == null) return
+        val label = if (name.isBlank() || name == "-") huid.take(12) else name
+        context.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE).edit()
+            .putString(key(model, huid), format(width, height))
+            .putString("name.$model.$huid", label)
+            .putLong("at.$model.$huid", System.currentTimeMillis())
+            .putString("last.$model", "${format(width, height)}|$huid|$label")
+            .apply()
+    }
+
+    /** 该型号最近一次成功出画的尺寸，用作下次的上限。 */
+    fun lookup(context: android.content.Context, model: String): Learned? {
+        val prefs = context.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
+        val raw = prefs.getString("last.$model", null) ?: return null
+        val parts = raw.split('|')
+        val size = parse(parts.getOrNull(0)) ?: return null
+        val huid = parts.getOrNull(1).orEmpty()
+        return Learned(model, huid, parts.getOrNull(2).orEmpty(), size.first, size.second,
+            prefs.getLong("at.$model.$huid", 0))
+    }
+
+    fun clear(context: android.content.Context) {
+        context.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE).edit().clear().apply()
+    }
+
+    private fun key(model: String, huid: String) = "size.$model.$huid"
+}

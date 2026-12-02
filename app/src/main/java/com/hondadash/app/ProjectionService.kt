@@ -33,6 +33,7 @@ internal data class ProjectionState(
     val testPattern: Boolean = false,
     val fps: Int = 20,
     val model: InstrumentModel = InstrumentModel.WUYANG_HONDA,
+    val learned: String = "",
     val logs: List<String> = emptyList(),
 )
 
@@ -73,6 +74,7 @@ class ProjectionService : Service() {
                 height = model.profile.height(),
             )
         }
+        mutableState.update { it.copy(learned = learnedLabel(it.model)) }
         getSystemService(NotificationManager::class.java)
             .createNotificationChannel(NotificationChannel(CHANNEL, "投屏会话", NotificationManager.IMPORTANCE_LOW))
     }
@@ -136,11 +138,58 @@ class ProjectionService : Service() {
     internal fun selectModel(model: InstrumentModel) {
         if (state.value.connecting || route != null) return
         mutableState.update {
-            it.copy(model = model, width = model.profile.width(), height = model.profile.height())
+            it.copy(model = model, width = model.profile.width(), height = model.profile.height(),
+                learned = learnedLabel(model))
         }
         settings.edit().putString("model", model.name).apply()
         record("当前输出：" + model.title + " · " + model.profile.label())
     }
+
+    private fun learnedLabel(model: InstrumentModel): String =
+        LearnedSizes.lookup(this, model.name)?.let {
+            it.width.toString() + "×" + it.height + (if (it.name.isBlank()) "" else " · " + it.name)
+        }.orEmpty()
+
+    private fun profileFor(model: InstrumentModel): StreamProfile =
+        LearnedSizes.cap(model.profile, LearnedSizes.lookup(this, model.name)?.let { it.width to it.height })
+
+    internal fun clearLearned() {
+        LearnedSizes.clear(this)
+        mutableState.update { it.copy(learned = learnedLabel(it.model)) }
+        record("已清除学习到的仪表尺寸，下次连接重新学习")
+    }
+
+    internal fun exportDiagnostics() {
+        receiver.execute {
+            runCatching { Diagnostics.export(this) { diagnosticsText() } }
+                .onSuccess { file ->
+                    record("诊断日志已导出：" + file.name + "（" + file.length() / 1024 + " KiB）")
+                    main.post {
+                        runCatching { Diagnostics.share(applicationContext, file) }
+                            .onFailure { record("分享失败：" + (it.message ?: it.javaClass.simpleName)) }
+                    }
+                }
+                .onFailure { record("导出失败：" + (it.message ?: it.javaClass.simpleName)) }
+        }
+    }
+
+    /** 导出文件头部用的状态快照。 */
+    internal fun diagnosticsText(): String = buildString {
+        val current = state.value
+        val active = route
+        appendLine("输出型号: " + current.model.name + " (" + current.model.title + ") " + current.model.profile.label())
+        appendLine("已学习尺寸: " + current.learned.ifBlank { "无" })
+        appendLine("CarLife: " + (if (current.carLifeRunning) "运行中" else "未运行") + " · " + current.source)
+        appendLine("CarLife 画布: " + current.width + "x" + current.height + " · 目标帧率 " + current.fps)
+        appendLine("仪表路由: " + (active?.let { it.iface() + " " + it.local().hostAddress + " → " + it.remote().hostAddress } ?: "未连接")
+            + " · " + current.connection)
+        appendLine("投屏: " + current.output + " · 运行=" + current.outputRunning + " · 测试图=" + current.testPattern)
+        appendLine("CarLife 组件: com.oplus.ocar=" + installed("com.oplus.ocar")
+            + " · com.baidu.carlife.oppo=" + installed("com.baidu.carlife.oppo"))
+    }
+
+    private fun installed(pkg: String): Boolean =
+        runCatching { packageManager.getPackageInfo(pkg, 0) != null }.getOrDefault(false)
 
     internal fun selectFps(fps: Int) {
         if (source != null || output != null || fps !in listOf(20, 25, 30)) return
@@ -212,7 +261,7 @@ class ProjectionService : Service() {
         val model = state.value.model
         var failed: String? = null
         session = InstrumentOutput(
-            this, target, model.profile, if (testPattern) null else preview,
+            this, target, profileFor(model), if (testPattern) null else preview,
             onStatus = { status ->
                 main.post {
                     if (output === session) mutableState.update { it.copy(output = status) }
@@ -229,6 +278,13 @@ class ProjectionService : Service() {
             onFinished = {
                 main.post {
                     if (output === session) stopOutput(failed ?: "仪表投屏会话已结束")
+                }
+            },
+            onLearned = { width, height, huid, name ->
+                main.post {
+                    LearnedSizes.remember(this, state.value.model.name, huid, name, width, height)
+                    mutableState.update { it.copy(learned = learnedLabel(it.model)) }
+                    record("已学习仪表尺寸：" + width + "×" + height + (if (name.isBlank()) "" else " · " + name))
                 }
             },
         )
@@ -286,6 +342,7 @@ class ProjectionService : Service() {
     internal fun record(message: String) {
         if (message.isBlank()) return
         android.util.Log.i(Brand.LOG_TAG, message)
+        Diagnostics.append(this, message)
         mutableState.update { it.copy(logs = (listOf(message) + it.logs).take(30)) }
     }
 

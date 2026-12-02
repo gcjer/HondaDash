@@ -72,7 +72,9 @@ final class PxcConnection implements AutoCloseable {
     private KeyPair keys;
     private String phoneId;
     private volatile String instrumentIdentity;
+    private volatile String instrumentName = "";
     private volatile byte[] signedIdentity;
+    private boolean reportedLearning;
 
     private volatile boolean closed;
     private volatile IOException failure;
@@ -237,6 +239,7 @@ final class PxcConnection implements AutoCloseable {
         String huid = info.optString("HUID", info.optString("huid", ""));
         if (huid.isEmpty()) throw new IOException("仪表自报身份缺少 HUID");
         instrumentIdentity = huid;
+        instrumentName = name;
         sendControl(s, m.command() + 1, phoneInfo(huid));
         identified.countDown();
         listener.log(label + " 仪表型号=" + name + " HUID=" + huid
@@ -433,6 +436,12 @@ final class PxcConnection implements AutoCloseable {
         }
         framesSent++;
         if (framesSent <= 5 || framesSent % 60 == 0) listener.log(label + " 第 " + framesSent + " 帧 " + annexB.length + " 字节已送");
+        if (!reportedLearning) {
+            // 只有真的出画了才学习尺寸：协商成功但没出画的比例可能是错的
+            reportedLearning = true;
+            listener.learned(mediaWidth, mediaHeight, instrumentIdentity == null ? "" : instrumentIdentity, instrumentName);
+            listener.log(label + " 出画尺寸 " + mediaWidth + "×" + mediaHeight + " 已记录，下次连接优先使用");
+        }
     }
 
     private boolean awaitFrameRequest(long timeoutMs) {

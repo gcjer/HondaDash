@@ -64,7 +64,18 @@ keytool -genkeypair -v -keystore keystore/my-release.jks -alias mykey \
 
 换签名后老用户必须卸载重装（Android 不允许签名不同的应用互相覆盖）。
 
-## 6. 自更新
+## 6. 诊断与学习数据
+
+| 用途 | 位置 |
+|---|---|
+| 运行日志（滚动 512 KB） | `filesDir/diagnostics.log`、`diagnostics.log.1` |
+| 导出文件 | `cacheDir/logs/hondadash-<时间>.txt`，通过 `FileProvider`（`${applicationId}.fileprovider`）分享 |
+| 学习到的仪表尺寸 | SharedPreferences `pxc_learned`，键 `size.<型号>.<HUID>`、`last.<型号>` |
+| 本机投屏身份（RSA 密钥、phoneUUID） | SharedPreferences `pxc_identity` |
+
+改包名会同时清空这些都数据（见第 1 节）。
+
+## 7. 自更新
 
 `AndroidUpdates.kt` 只读 `Brand.API` / `Brand.REPO`。默认**不自动检查**（`MainActivity` 里
 `getBoolean("enabled", false)`），用户可在「设置 → 自动检查更新」打开。
