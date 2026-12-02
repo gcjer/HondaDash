@@ -440,6 +440,7 @@ final class PxcConnection implements AutoCloseable {
                     mediaHeight = negotiated.height();
                     mediaFps = negotiated.fps();
                     configured = true;
+                    listener.negotiated(mediaWidth, mediaHeight);
                     listener.log(label + " 仪表要求 " + reported(payload) + "，帧率参考=" + negotiated.fps()
                             + "，编码字段=" + negotiated.encoder() + " → 回 17（" + mediaWidth + "×" + mediaHeight + "）");
                     break;

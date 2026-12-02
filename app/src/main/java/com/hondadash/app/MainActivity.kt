@@ -754,7 +754,7 @@ class MainActivity : ComponentActivity() {
         Card {
             Item(
                 "输出分辨率（自动）",
-                "${state.dashWidth}×${state.dashHeight}",
+                if (state.learned.isBlank()) "投送一次后确定" else "${state.dashWidth}×${state.dashHeight}",
                 enabled = !state.outputRunning,
             ) {
                 val text = "${state.dashWidth}×${state.dashHeight}"

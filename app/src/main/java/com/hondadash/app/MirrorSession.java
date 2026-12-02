@@ -30,6 +30,9 @@ public final class MirrorSession {
         void log(String message);
         void stats(String message);
         void finished();
+        /** 刚完成媒体协商（还没出画）就回报车机要的尺寸，用于界面显示。 */
+        default void negotiated(int width, int height) {}
+
         /** 仪表真正开始拉帧之后回报协商尺寸，用于自动学习。 */
         default void learned(int width, int height, String huid, String name) {}
     }

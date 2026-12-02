@@ -358,6 +358,14 @@ class ProjectionService : Service() {
                     if (output === session) stopOutput(failed ?: "仪表投屏会话已结束")
                 }
             },
+            onNegotiated = { width, height ->
+                main.post {
+                    mutableState.update { it.copy(dashWidth = width, dashHeight = height) }
+                    LearnedSizes.remember(this, "", "", width, height)
+                    mutableState.update { it.copy(learned = learnedLabel()) }
+                    record("车机要求画布 " + width + "×" + height + "（已记住）")
+                }
+            },
             onLearned = { width, height, huid, name ->
                 main.post {
                     LearnedSizes.remember(this, huid, name, width, height)
