@@ -38,6 +38,9 @@ internal data class ProjectionState(
     val fps: Int = 20,
     val learned: String = "",
     val scale: StreamProfile.Scale = StreamProfile.Scale.FIT,
+    /** 回包画布模式：AUTO 跟随仪表 / MATCH 匹配 CarLife 比例 / FIXED 固定尺寸 */
+    val canvasMode: String = "AUTO",
+    val canvasDetail: String = "跟随仪表",
     val logs: List<String> = emptyList(),
 )
 
@@ -76,6 +79,8 @@ class ProjectionService : Service() {
                 dashWidth = HondaProfile.profile.width(),
                 dashHeight = HondaProfile.profile.height(),
                 learned = learnedLabel(),
+                canvasMode = settings.getString("canvas_mode", "AUTO") ?: "AUTO",
+                canvasDetail = canvasDetail(),
                 scale = when (settings.getString("scale", StreamProfile.Scale.FIT.name)) {
                     StreamProfile.Scale.CROP.name -> StreamProfile.Scale.CROP
                     StreamProfile.Scale.STRETCH.name -> StreamProfile.Scale.STRETCH
@@ -159,6 +164,38 @@ class ProjectionService : Service() {
         }
         return if (scale == base.scale()) base
         else StreamProfile(base.width(), base.height(), base.fps(), base.bitrate(), 0, 0, scale)
+    }
+
+    private fun canvasDetail(): String = when (settings.getString("canvas_mode", "AUTO")) {
+        "MATCH" -> "匹配 CarLife 比例"
+        "FIXED" -> "固定 " + (settings.getString("canvas_fixed", "768x432") ?: "768x432")
+        else -> "跟随仪表"
+    }
+
+    /** 回包画布策略：null = 跟随仪表；其余按设置覆盖。 */
+    private fun canvasPolicy(): MirrorSession.CanvasPolicy? {
+        val mode = settings.getString("canvas_mode", "AUTO") ?: "AUTO"
+        if (mode == "AUTO") return null
+        if (mode == "FIXED") {
+            val parts = (settings.getString("canvas_fixed", "768x432") ?: "768x432").split('x')
+            val width = parts.getOrNull(0)?.toIntOrNull() ?: return null
+            val height = parts.getOrNull(1)?.toIntOrNull() ?: return null
+            return MirrorSession.CanvasPolicy { _, _ -> intArrayOf(width, height) }
+        }
+        // MATCH：把 CarLife 的比例塞进仪表上报尺寸
+        val aspect = settings.getFloat("carlife_aspect", 16f / 9f).toDouble()
+        return MirrorSession.CanvasPolicy { reportedWidth, reportedHeight ->
+            runCatching { CanvasRules.match(reportedWidth, reportedHeight, aspect) }.getOrNull()
+        }
+    }
+
+    internal fun selectCanvas(mode: String, fixed: String? = null) {
+        if (state.value.outputRunning) return
+        settings.edit().putString("canvas_mode", mode).apply {
+            if (fixed != null) putString("canvas_fixed", fixed)
+        }.apply()
+        mutableState.update { it.copy(canvasMode = mode, canvasDetail = canvasDetail()) }
+        record("回包画布：" + canvasDetail())
     }
 
     internal fun selectScale(scale: StreamProfile.Scale) {
@@ -311,6 +348,7 @@ class ProjectionService : Service() {
                     if (output === session) stopOutput(failed ?: "仪表投屏会话已结束")
                 }
             },
+            canvasPolicy = canvasPolicy(),
             onLearned = { width, height, huid, name ->
                 main.post {
                     LearnedSizes.remember(this, huid, name, width, height)
@@ -462,6 +500,7 @@ class ProjectionService : Service() {
             this.width = width
             this.height = height
             dispatch { mutableState.update { it.copy(width = width, height = height) } }
+            if (height > 0) settings.edit().putFloat("carlife_aspect", width.toFloat() / height).apply()
             onState("CarLife 已协商 " + width + "×" + height + " · " + fps + " FPS，等待画面")
         }
 

@@ -43,6 +43,9 @@ public final class MirrorSession {
         default void close() {}
     }
 
+    /** 回包画布策略：返回 null 表示跟随仪表上报尺寸。 */
+    public interface CanvasPolicy { int[] reply(int reportedWidth, int reportedHeight); }
+
     /** 仪表触摸回传（仪表 → 手机 → CarLife）。 */
     public interface TouchSink { void touch(int action, float x, float y); }
 
@@ -51,16 +54,18 @@ public final class MirrorSession {
     private final Listener listener;
     private final StreamProfile profile;
     private final FrameSource source;
+    private final CanvasPolicy canvasPolicy;
     private volatile boolean stopped;
     private volatile PxcConnection connection;
     private volatile TouchSink touchSink;
 
     public MirrorSession(android.content.Context context, Route route, StreamProfile profile,
-                         FrameSource source, Listener listener) {
+                         FrameSource source, Listener listener, CanvasPolicy canvasPolicy) {
         this.context = context.getApplicationContext();
         this.route = route;
         this.profile = profile;
         this.listener = listener;
+        this.canvasPolicy = canvasPolicy;
         this.source = source != null ? source : (canvas, paint, frame) -> {
             // 测试图按实际画布等比缩放居中（协商尺寸可能与预设不同），竖屏仪表不拉伸
             int canvasWidth = canvas.getWidth(), canvasHeight = canvas.getHeight();
@@ -85,7 +90,7 @@ public final class MirrorSession {
 
     public void run() {
         if (stopped) return;
-        PxcConnection session = new PxcConnection(context, route, listener);
+        PxcConnection session = new PxcConnection(context, route, listener, canvasPolicy);
         session.touchSink((action, x, y) -> {
             TouchSink sink = touchSink;
             if (sink != null) sink.touch(action, x, y);
