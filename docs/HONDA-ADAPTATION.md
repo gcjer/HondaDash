@@ -68,6 +68,17 @@
 改完跑 `./gradlew testDebugUnitTest`：`HondaMediaTest`（对齐/上限/回包字节）、
 `StreamProfileTest`（预设/排版/AVC 级别）、`PxcProtocolTest`（线格式）会兜住大部分低级错误。
 
+## 2.5 为什么只支持 CarLife，不支持小米 CarWith / 华为 HiCar
+
+| 生态 | 使用方 | 协议 | 本项目 |
+|---|---|---|---|
+| **CarLife（百度）** | OPPO/一加 的 Car+、独立版百度 CarLife | HU 侧 7 端口 + protobuf，已逆向 | ✅ 支持 |
+| **ICCOA CarLink** | 小米 CarWith、vivo Jovi InCar | 实现在闭源 `icar-sdk.dex`（公开项目只有签名桩） | ❌ 无 SDK 无法实现 |
+| **HiCar** | 华为 | 华为私有 + 需认证 SDK | ❌ 无法实现 |
+
+「设置 → 诊断 → 车联生态」会列出本机检测到的车联 App 并标注**可用/不可用及原因**，
+避免把生态差异误当成配置问题去反复折腾。
+
 ## 3. 为什么不支持本田两轮 TFT（RoadSync）
 
 本田 TFT 仪表（Africa Twin、NT1100、X-ADV 等）和视频投屏是两件事：

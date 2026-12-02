@@ -235,6 +235,7 @@ class ProjectionService : Service() {
             + " · " + current.connection)
         appendLine("投屏: " + current.output + " · 运行=" + current.outputRunning + " · 测试图=" + current.testPattern)
         appendLine("CarLife 端口: " + CarLifeProbe.describe())
+        appendLine(CarLinkEcosystem.report(this@ProjectionService).prependIndent(""))
         appendLine("CarLife 组件: " + CarLifeSource.installed(this@ProjectionService).joinToString("、") { it.title + "(" + it.packageName + ")" }
             .ifBlank { "未检测到" })
     }

@@ -11,7 +11,12 @@
         <package android:name="com.oplus.ocar" />
         <package android:name="com.baidu.carlife.oppo" />
         <package android:name="com.baidu.carlife" />
-        <package android:name="com.baidu.carlife.xiaomi" />
+        <package android:name="com.xiaomi.carwith" />
+        <package android:name="com.miui.carwith" />
+        <package android:name="com.vivo.incar" />
+        <package android:name="com.vivo.car.networking" />
+        <package android:name="com.huawei.hicar" />
+        <package android:name="com.huawei.auto" />
     </queries>
 
     <application

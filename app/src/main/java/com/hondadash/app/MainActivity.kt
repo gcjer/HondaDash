@@ -338,6 +338,7 @@ class MainActivity : ComponentActivity() {
                                     onCheck = { check(true) }, checking = checking,
                                     ports = ports, probing = probing,
                                     onProbePorts = { probePorts() }, onEnterCarLife = { enterCarLife() },
+                                    onShow = { title, message, url -> detail = Detail(title, message, url = url) },
                                 )
                                 Page.LOGS -> Logs(state, service)
                                 Page.ABOUT -> About(service) { title, message, url -> detail = Detail(title, message, url = url) }
@@ -780,6 +781,7 @@ class MainActivity : ComponentActivity() {
         probing: Boolean,
         onProbePorts: () -> Unit,
         onEnterCarLife: () -> Unit,
+        onShow: (String, String, String?) -> Unit,
     ) {
         Section("画面")
         Card {
@@ -835,6 +837,10 @@ class MainActivity : ComponentActivity() {
             Item("尝试进入 CarLife", "逐个入口试", enabled = service != null) { onEnterCarLife() }
             Separator()
             Item("探测 CarLife 画布", "找可用的竖屏尺寸", enabled = service != null) { service?.probeCanvas() }
+            Separator()
+            Item("车联生态", CarLinkEcosystem.usable(this@MainActivity).joinToString("、") { it.title }.ifBlank { "未检测到" }) {
+                onShow("车联生态", CarLinkEcosystem.report(this@MainActivity), null)
+            }
         }
 
         Section("更新")
