@@ -186,7 +186,11 @@ class ProjectionService : Service() {
     /** 清空日志：文件 + 内存列表 + 历史导出文件，全都清掉，然后留一条"已清空"。 */
     /** 逐个请求候选画布，把 CarLife 真正接受的尺寸记下来。 */
     internal fun probeCanvas() {
-        record("开始探测 CarLife 画布（需要 Car+ 已在运行，约 20~30 秒）")
+        if (source != null) {
+            record("请先停止 CarLife 会话再探测画布（当前会话会占用 CarLife 的连接）")
+            return
+        }
+        record("开始探测 CarLife 画布（需要 Car+ 在 CarLife 界面，约 20~30 秒）")
         receiver.execute {
             runCatching {
                 CanvasProbe.probe(this) { line -> record(line) }

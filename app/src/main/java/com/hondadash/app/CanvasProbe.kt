@@ -22,13 +22,27 @@ internal object CanvasProbe {
     /** 阻塞执行，请在后台线程调用。 */
     fun probe(context: Context, fps: Int = 30, onLine: (String) -> Unit): List<Result> {
         val results = mutableListOf<Result>()
+        val open = CarLifeProbe.open()
+        if (open.size < CarLifeProbe.PORTS.size) {
+            onLine("CarLife 端口只有 ${open.size}/${CarLifeProbe.PORTS.size}，探测中止。")
+            onLine("请先：首页点「启动 Honda CarLife」→ 在 Car+ 里进到 CarLife 界面 → 回本页确认端口 7/7 → 再探测。")
+            return results
+        }
+        onLine("端口 7/7，开始逐个请求候选画布…")
         for ((width, height) in CarLifeCanvases.CANDIDATES) {
+            if (CarLifeProbe.open().size < CarLifeProbe.PORTS.size) {
+                onLine("端口已关闭，探测停止（已试 ${results.size} 个）。重新进一次 Car+ 后可再探。")
+                break
+            }
             val done = CountDownLatch(1)
             val reported = AtomicReference<Pair<Int, Int>?>(null)
             val actual = AtomicReference<String?>(null)
+            val lastState = AtomicReference("未开始")
             val link = CarLifeLink(
                 object : CarLifeLink.Callback {
-                    override fun onState(state: String) = Unit
+                    override fun onState(state: String) {
+                        lastState.set(state)
+                    }
 
                     override fun onVideoInit(w: Int, h: Int, f: Int) {
                         reported.set(w to h)
@@ -51,11 +65,11 @@ internal object CanvasProbe {
             } finally {
                 runCatching { link.stop() }
             }
-            val got = actual.get() ?: "无回应"
+            val got = actual.get() ?: ("无回应（最后一步：" + lastState.get() + "）")
             val honored = reported.get()?.let { it.first == width && it.second == height } == true
             onLine("请求 ${width}×$height → $got" + if (honored) "  ✅ 接受" else "")
             results += Result(width to height, got, honored)
-            Thread.sleep(400)
+            Thread.sleep(600)
         }
         // 优先记住被接受的竖屏尺寸（能从根上解决比例问题）；没有就记住任意被接受的尺寸
         val portrait = results.firstOrNull { it.honored && it.requested.first < it.requested.second }
