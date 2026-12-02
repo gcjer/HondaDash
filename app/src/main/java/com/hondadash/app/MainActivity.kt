@@ -511,15 +511,21 @@ class MainActivity : ComponentActivity() {
             Rule()
             Setting(Icons.Outlined.CheckCircle, Blue, state.connection)
             if (!state.connected && !state.connecting) {
-                Rule()
-                Setting(Icons.Outlined.Search, Blue, "扫描仪表", onClick = ::scan)
-                state.peers.filter { state.model.matches(it.deviceName) }
-                    .sortedBy { it.deviceName.orEmpty() }.forEach { device ->
-                        Rule()
-                        Setting(ImageVector.vectorResource(R.drawable.ic_output_screen), Indigo, device.deviceName.orEmpty(), device.deviceAddress.orEmpty()) {
-                            service.connect(device)
+                if (state.model == InstrumentModel.HONDA) {
+                    Rule()
+                    Setting(Icons.Outlined.Share, Indigo, "连接当前 Wi-Fi 上的仪表",
+                        "先在系统设置加入仪表热点", onClick = service::connectWifi)
+                } else {
+                    Rule()
+                    Setting(Icons.Outlined.Search, Blue, "扫描仪表", onClick = ::scan)
+                    state.peers.filter { state.model.matches(it.deviceName) }
+                        .sortedBy { it.deviceName.orEmpty() }.forEach { device ->
+                            Rule()
+                            Setting(ImageVector.vectorResource(R.drawable.ic_output_screen), Indigo, device.deviceName.orEmpty(), device.deviceAddress.orEmpty()) {
+                                service.connect(device)
+                            }
                         }
-                    }
+                }
             }
             if (state.connected || state.connecting) {
                 Rule()
@@ -539,8 +545,13 @@ class MainActivity : ComponentActivity() {
                 Setting(ImageVector.vectorResource(R.drawable.ic_test_grid), Orange, "动态测试图", enabled = state.connected) { service.startOutput(true) }
             }
         }
-        Text("让仪表进入投屏模式，再扫描并选择对应设备。", Modifier.padding(horizontal = 8.dp),
-            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        Text(
+            if (state.model == InstrumentModel.HONDA)
+                "本田仪表自己开热点：先在系统 Wi-Fi 里加入仪表热点（如 NWF125 的 SSID），再回到这里点「连接当前 Wi-Fi 上的仪表」，仪表上打开投屏页面即可。"
+            else "让仪表进入投屏模式，再扫描并选择对应设备。",
+            Modifier.padding(horizontal = 8.dp),
+            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+        )
     }
 
     private fun open(url: String) {

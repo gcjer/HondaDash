@@ -69,22 +69,7 @@ class ProjectionService : Service() {
         p2p = P2pController(this, object : P2pController.Listener {
             override fun log(message: String) = record(message)
             override fun peers(peers: List<WifiP2pDevice>) = mutableState.update { it.copy(peers = peers) }
-            override fun route(next: P2pController.Route?) {
-                if (next != route) stopOutput()
-                route = next
-                mutableState.update { it.copy(
-                    connected = next != null,
-                    connecting = false,
-                    connection = next?.let { "已连接 " + it.target().name() } ?: it.connection,
-                    output = if (next == null && autoOutput) "等待连接仪表" else it.output,
-                ) }
-                if (next != null) {
-                    val key = state.value.model.name
-                    settings.edit().putString("target_name_" + key, next.target().name())
-                        .putString("target_mac_" + key, next.target().mac()).apply()
-                    if (autoOutput) startOutput(false)
-                }
-            }
+            override fun route(next: P2pController.Route?) = onRoute(next)
             override fun connectionStatus(message: String, connecting: Boolean) {
                 mutableState.update { it.copy(connection = message, connecting = connecting) }
             }
@@ -105,6 +90,49 @@ class ProjectionService : Service() {
 
     internal fun scan() = p2p.scan()
 
+    /** P2P 与「仪表热点」两条路由共用同一套状态更新与自动开流逻辑。 */
+    private fun onRoute(next: P2pController.Route?) {
+        if (next != route) stopOutput()
+        route = next
+        mutableState.update { it.copy(
+            connected = next != null,
+            connecting = false,
+            connection = next?.let { "已连接 " + it.target().name() }
+                ?: if (it.connected) "仪表未连接" else it.connection,
+            output = if (next == null && autoOutput) "等待连接仪表" else it.output,
+        ) }
+        if (next != null) {
+            if (!next.target().unverified()) {
+                val key = state.value.model.name
+                settings.edit().putString("target_name_" + key, next.target().name())
+                    .putString("target_mac_" + key, next.target().mac()).apply()
+            }
+            if (autoOutput) startOutput(false)
+        }
+    }
+
+    /**
+     * 五羊本田 / 新大洲本田：仪表自己开热点，手机加入后直接用当前 Wi-Fi 的 IPv4 与网关，
+     * 不走 Wi-Fi Direct 扫描（对应 iOS 端 PxcConnection.gateway(for:)）。
+     */
+    internal fun connectWifi() {
+        if (state.value.connecting) return
+        if (route != null && !route!!.target().unverified()) {
+            record("请先断开 Wi-Fi Direct 仪表，再连接本田仪表热点")
+            return
+        }
+        mutableState.update { it.copy(connecting = true, connection = "正在读取当前 Wi-Fi…") }
+        runCatching { WifiRoute.current(this) }
+            .onSuccess { next ->
+                record("本田路由：" + next.iface() + " " + next.local().hostAddress + " → " + next.remote().hostAddress)
+                onRoute(next)
+            }
+            .onFailure { failure ->
+                record(failure.message ?: "无法使用当前 Wi-Fi")
+                mutableState.update { it.copy(connecting = false, connection = failure.message ?: "无法使用当前 Wi-Fi") }
+            }
+    }
+
     internal fun selectModel(model: InstrumentModel) {
         if (state.value.connecting || route != null) return
         mutableState.update { it.copy(model = model) }
@@ -118,7 +146,19 @@ class ProjectionService : Service() {
             .onFailure { record("设备缺少完整名称或地址") }
     }
 
-    internal fun disconnect() = p2p.disconnect()
+    internal fun disconnect() {
+        val current = route
+        if (current != null && current.target().unverified()) {
+            stopOutput()
+            route = null
+            mutableState.update { it.copy(connected = false, connecting = false, connection = "仪表未连接",
+                output = "投屏已停止") }
+            record("已断开仪表 Wi-Fi 路由")
+            releaseForegroundIfIdle()
+            return
+        }
+        p2p.disconnect()
+    }
 
     internal fun selectFps(fps: Int) {
         if (source != null || output != null || fps !in listOf(20, 25, 30)) return
@@ -155,6 +195,12 @@ class ProjectionService : Service() {
             return
         }
         val model = state.value.model
+        if (model == InstrumentModel.HONDA) {
+            mutableState.update { it.copy(output = if (state.value.connecting) "等待连接仪表" else "正在连接仪表热点") }
+            record("CarLife 自动输出 · 本田仪表使用当前 Wi-Fi 热点")
+            if (!state.value.connecting) connectWifi()
+            return
+        }
         val key = model.name
         val name = settings.getString("target_name_" + key, null)
         val mac = settings.getString("target_mac_" + key, null)
@@ -224,6 +270,7 @@ class ProjectionService : Service() {
             },
         )
         output = session
+        session.touchSink { action, x, y -> touch(action, x, y) }
         if (!testPattern) source?.enableInstrument(true)
         mutableState.update { it.copy(
             outputRunning = true,

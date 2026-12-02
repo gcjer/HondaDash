@@ -12,12 +12,15 @@ internal enum class InstrumentModel(val title: String, val profile: StreamProfil
     NINEBOT_SEVEN("九号 7 寸（实验）", StreamProfile.sevenInch()),
     TAILING("台铃 4.3 寸", StreamProfile.tailing43()),
     ZEEHO("极核 6.2 寸", StreamProfile.zeeho62()),
-    NINEBOT_JPEG("九号 4.3 寸（实验）", StreamProfile.jpeg43());
+    NINEBOT_JPEG("九号 4.3 寸（实验）", StreamProfile.jpeg43()),
+    /** 五羊本田 / 新大洲本田：仪表开热点、手机加入，走 PXC（TCP 10920/10921/10922 + 10930 探测）。 */
+    HONDA("五羊本田 / 新大洲本田", StreamProfile.honda());
 
     fun matches(name: String?) = when (this) {
         NINEBOT_SEVEN -> name?.matches(Regex("DIRECT-[A-Za-z0-9]{8}")) == true
         TAILING -> DeviceCatalog.tailingCandidate(name)
         ZEEHO -> DeviceCatalog.zeehoCandidate(name)
+        HONDA -> DeviceCatalog.hondaCandidate(name)
         else -> DeviceCatalog.ninebotCandidate(name)
     }
 }
@@ -54,10 +57,17 @@ internal class VideoPreview {
         private var updates = 0L
         private val area = RectF()
 
+        /** 本田仪表会协商出和预设不同的尺寸，排版用协商后的实际画布。 */
+        @Volatile private var canvasProfile: StreamProfile = profile
+
+        override fun layout(profile: StreamProfile) {
+            canvasProfile = profile
+        }
+
         override fun draw(canvas: Canvas, paint: Paint, frame: Int): Boolean = synchronized(this@VideoPreview) {
             val picture = bitmap ?: return@synchronized false
             if (drawn != serial) {
-                val bounds = profile.rect(picture.width, picture.height)
+                val bounds = canvasProfile.rect(picture.width, picture.height)
                 area.set(bounds[0], bounds[1], bounds[2], bounds[3])
                 canvas.drawColor(Color.BLACK)
                 canvas.drawBitmap(picture, null, area, this@VideoPreview.paint)
@@ -99,6 +109,9 @@ internal class InstrumentOutput(
 
     fun run() = session.run()
     fun stop() = session.stop()
+
+    /** 仪表触摸回传（本田 PXC 在媒体通道上报）。 */
+    fun touchSink(sink: MirrorSession.TouchSink) = session.touchSink(sink)
 
     companion object {
         const val WIDTH = 848

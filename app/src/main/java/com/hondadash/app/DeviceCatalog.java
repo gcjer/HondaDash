@@ -9,6 +9,12 @@ public final class DeviceCatalog {
     public static boolean zeehoCandidate(String name) {
         return name!=null && name.matches("ZEEHO-[A-Fa-f0-9]{6}");
     }
+    /** 五羊本田 / 新大洲本田：仪表自建热点，手机直接加入，不走 Wi-Fi Direct 扫描，
+     *  所以这里只是给"当前输出"列表用的宽松匹配，真实 SSID 待真机确认。 */
+    public static boolean hondaCandidate(String name) {
+        return name!=null && name.toLowerCase(java.util.Locale.ROOT)
+                .matches("(?:nwf|nwz|sdh|wh|honda|wuyang|qy)[a-z0-9._-]*");
+    }
     public static boolean tailingCandidate(String name) {
         return name!=null && name.matches("TL-DASH-[A-Fa-f0-9]{6}");
     }

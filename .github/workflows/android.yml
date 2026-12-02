@@ -25,6 +25,9 @@ jobs:
       # 不要用 android-actions/setup-android@v3：它内部会 sdkmanager tools，该包已下线会直接失败。
       - name: 安装编译所需 SDK 平台
         run: |
+          CMDLINE=$(dirname "$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -1)")
+          export PATH="$CMDLINE:$PATH"
+          echo "$CMDLINE" >> "$GITHUB_PATH"
           yes | sdkmanager --licenses > /dev/null 2>&1 || true
           sdkmanager --install "platforms;android-37.0" "build-tools;37.0.0"
 

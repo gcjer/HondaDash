@@ -20,8 +20,12 @@ public final class MirrorSession {
         default boolean hasFreshFrame() { return true; }
         default void submitted() {}
         default long maxReadyGapNs() { return 0; }
+        /** 本田仪表会协商出和预设不同的尺寸，帧源需要按实际回包尺寸排版。 */
+        default void layout(StreamProfile profile) {}
         default void close() {}
     }
+    /** 仪表触摸回传（本田 PXC 在媒体通道上报）。 */
+    public interface TouchSink { void touch(int action, float x, float y); }
     private final android.content.Context context;
     private final P2pController.Route route;
     private final Listener listener;
@@ -32,6 +36,9 @@ public final class MirrorSession {
     private volatile boolean stopped;
     private volatile DatagramSocket video,control;
     private volatile TailingConnection tailing;
+    private volatile TouchSink touchSink;
+
+    public void touchSink(TouchSink sink) { touchSink = sink; }
 
     public MirrorSession(android.content.Context context,P2pController.Route route,File capture,boolean repeatKey,StreamProfile profile,FrameSource source,Listener listener) {
         this.context=context.getApplicationContext();this.route=route;this.capture=capture;this.repeatKey=repeatKey;this.profile=profile;this.listener=listener;
@@ -59,6 +66,7 @@ public final class MirrorSession {
     }
     public void run() {
         if (stopped) return;
+        if(profile.transport()==StreamProfile.Transport.HONDA_TCP && route!=null){runHonda();return;}
         if(profile.transport()==StreamProfile.Transport.TAILING_TCP && route!=null){runTailing();return;}
         if(profile.codec()==StreamProfile.Codec.JPEG){runJpeg();return;}
         boolean zeeho=profile.transport()==StreamProfile.Transport.ZEEHO_TCP && route!=null;
@@ -339,6 +347,116 @@ public final class MirrorSession {
             if(control!=null){try{byte[] p=protocol.bye(lastTimestamp,System.currentTimeMillis());control.send(new DatagramPacket(p,p.length));}catch(Exception ignored){}control.close();control=null;}
             if(video!=null){video.close();video=null;}if(bitmap!=null)bitmap.recycle();
             if(saved!=null)try{saved.close();}catch(IOException ignored){}source.close();listener.finished();
+        }
+    }
+    /**
+     * 五羊本田 / 新大洲本田：先完成 PXC 握手与媒体协商，再按仪表回包尺寸建编码器，
+     * 之后每帧都要等仪表在媒体通道拉取（114）才发送。逐条对应 iOS 端 CfmotoOutput + PxcConnection。
+     */
+    private void runHonda() {
+        TailingConnection connection=new TailingConnection(context,route,profile,listener);
+        connection.touchSink((action,x,y)->{TouchSink sink=touchSink;if(sink!=null)sink.touch(action,x,y);});
+        tailing=connection;
+        MediaCodec codec=null;GpuEncoderSurface gpu=null;Bitmap bitmap=null;
+        try {
+            connection.start();
+            int width=connection.mediaWidth(),height=connection.mediaHeight();
+            int fps=Math.max(5,Math.min(30,connection.mediaFps()>0?connection.mediaFps():profile.fps()));
+            StreamProfile actual=new StreamProfile(width,height,fps,profile.bitrate(),0,profile.scale());
+            source.layout(actual);
+            listener.log("本田输出 "+width+"×"+height+" / "+fps+"fps / "+profile.bitrate()/1000+"kbps Baseline");
+            MediaFormat format=MediaFormat.createVideoFormat("video/avc",width,height);
+            format.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+            format.setInteger(MediaFormat.KEY_BIT_RATE,profile.bitrate());format.setInteger(MediaFormat.KEY_FRAME_RATE,fps);
+            format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL,1);
+            format.setInteger(MediaFormat.KEY_PRIORITY,0);
+            format.setInteger(MediaFormat.KEY_LATENCY,1);
+            if(Build.VERSION.SDK_INT>=29)format.setInteger(MediaFormat.KEY_MAX_B_FRAMES,0);
+            format.setInteger(MediaFormat.KEY_PROFILE,MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline);
+            int level=actual.avcLevel();
+            format.setInteger(MediaFormat.KEY_LEVEL,level==30?MediaCodecInfo.CodecProfileLevel.AVCLevel3:level==31?MediaCodecInfo.CodecProfileLevel.AVCLevel31:MediaCodecInfo.CodecProfileLevel.AVCLevel4);
+            String name=new MediaCodecList(MediaCodecList.REGULAR_CODECS).findEncoderForFormat(format);
+            try {
+                if(name==null)throw new IllegalStateException("没有Surface H.264编码器");
+                codec=MediaCodec.createByCodecName(name);codec.configure(format,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE);
+                gpu=new GpuEncoderSurface(codec.createInputSurface(),width,height);codec.start();
+                listener.log("本田输入路径：OpenGL → 编码器Surface");
+            } catch(Exception e) {
+                if(gpu!=null){gpu.close();gpu=null;}
+                if(codec!=null){codec.release();codec=null;}
+                listener.log("Surface初始化不可用，回退YUV输入："+e.getMessage());
+                format.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible);
+                name=new MediaCodecList(MediaCodecList.REGULAR_CODECS).findEncoderForFormat(format);
+                if(name==null)throw new IllegalStateException("手机没有支持此配置的 H.264 编码器");
+                codec=MediaCodec.createByCodecName(name);codec.configure(format,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE);codec.start();
+            }
+            bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);
+            Canvas canvas=new Canvas(bitmap);Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
+            int[] rgb=gpu==null?new int[width*height]:null;
+            byte[] yRow=gpu==null?new byte[width]:null;
+            byte[] csd=new byte[0];ByteArrayOutputStream partial=new ByteArrayOutputStream();
+            long partialPts=-1;boolean partialKey=false;int submitted=0,sent=0;
+            MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
+            long began=SystemClock.elapsedRealtime(),nextFrame=began,nextSync=began+1000,nextStats=began+1000,lastSubmittedAt=-1,lastStatsAt=began,lastSent=0;
+            while(!stopped) {
+                long now=SystemClock.elapsedRealtime();
+                if(FramePacing.shouldSubmit(now,nextFrame,lastSubmittedAt,source.hasFreshFrame(),fps)) {
+                    if(now>=nextSync) {Bundle b=new Bundle();b.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME,0);codec.setParameters(b);nextSync=now+1000;}
+                    int input=source.draw(canvas,paint,submitted)?(gpu!=null?0:codec.dequeueInputBuffer(0)):-1;
+                    if(input>=0) {
+                        long pts=(now-began)*1000;
+                        if(gpu!=null)gpu.submit(bitmap,pts,source.freshFrame());
+                        else {
+                            bitmap.getPixels(rgb,0,width,0,0,width,height);
+                            Image image=codec.getInputImage(input);
+                            if(image==null)throw new IllegalStateException("编码器未提供 YUV 输入图像，需适配此手机输入格式");
+                            try{writeYuv(image,rgb,width,height,yRow);}finally{image.close();}
+                            codec.queueInputBuffer(input,0,width*height*3/2,pts,0);
+                        }
+                        submitted++;source.submitted();lastSubmittedAt=now;
+                        nextFrame=FramePacing.nextDeadline(now,nextFrame,fps);
+                    }
+                }
+                int output;
+                while((output=codec.dequeueOutputBuffer(info,0))!=MediaCodec.INFO_TRY_AGAIN_LATER) {
+                    if(output==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        MediaFormat actualFormat=codec.getOutputFormat();csd=new byte[0];
+                        for(String k:new String[]{"csd-0","csd-1"})if(actualFormat.containsKey(k))csd=Avc.join(csd,Avc.annexB(Avc.bytes(actualFormat.getByteBuffer(k))));
+                        continue;
+                    }
+                    if(output<0)continue;
+                    byte[] data;
+                    try {
+                        ByteBuffer b=codec.getOutputBuffer(output);
+                        if(b==null||info.size==0)continue;
+                        b.position(info.offset);b.limit(info.offset+info.size);data=Avc.bytes(b);
+                    } finally {codec.releaseOutputBuffer(output,false);}
+                    if((info.flags&MediaCodec.BUFFER_FLAG_CODEC_CONFIG)!=0){csd=Avc.annexB(data);continue;}
+                    boolean key=(info.flags&MediaCodec.BUFFER_FLAG_KEY_FRAME)!=0;
+                    if(partial.size()>0 && partialPts!=info.presentationTimeUs)throw new IllegalStateException("编码器分片 PTS 不一致");
+                    partialPts=info.presentationTimeUs;partialKey|=key;partial.write(data,0,data.length);
+                    if((info.flags&MediaCodec.BUFFER_FLAG_PARTIAL_FRAME)!=0)continue;
+                    data=Avc.annexB(partial.toByteArray());partial.reset();key=partialKey||Avc.hasNal(data,5);partialKey=false;
+                    if(key && (!Avc.hasNal(data,7)||!Avc.hasNal(data,8)))data=Avc.join(csd,data);
+                    if(key && (!Avc.hasNal(data,7)||!Avc.hasNal(data,8)))throw new IllegalStateException("关键帧缺少 SPS/PPS");
+                    if(stopped)break;
+                    connection.sendHondaAvc(data);sent++;lastSent=SystemClock.elapsedRealtime();
+                }
+                if(now>=nextStats) {
+                    long elapsed=Math.max(1,now-lastStatsAt);
+                    listener.stats("本田投屏中 · "+String.format(Locale.US,"%.1f",(sent-0)*1000.0/elapsed)+" 帧/秒\n编码 "+submitted+" 帧 · 仪表拉取 "+sent+" 帧");
+                    lastStatsAt=now;nextStats=now+1000;
+                }
+                LockSupport.parkNanos(1000000);
+            }
+            listener.log("本田发送结束：编码 "+submitted+" 帧，仪表拉取 "+sent+" 帧（最后一次 "+(lastSent>0?(SystemClock.elapsedRealtime()-lastSent)+"ms 前":"-")+"）");
+        } catch(Exception e) {if(!stopped)listener.log("本田投屏失败："+e.getClass().getSimpleName()+" / "+e.getMessage());}
+        finally {
+            connection.close();tailing=null;
+            if(codec!=null){try{codec.stop();}catch(Exception ignored){}codec.release();}
+            if(gpu!=null)gpu.close();
+            if(bitmap!=null)bitmap.recycle();
+            source.close();listener.finished();
         }
     }
     private void runTailing() {
