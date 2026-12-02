@@ -86,12 +86,15 @@ export JAVA_HOME=/path/to/jdk-21
 ## 发布流程
 
 ```bash
-# 1. 改版本：app/build.gradle.kts 里的 versionCode / versionName
-# 2. 写更新说明（会进 update.json 和 App 的「版本记录」）
+# 1. 写更新说明（会写进 update.json，用户在更新弹窗里看到）
 $EDITOR RELEASE_NOTES.md
-# 3. 打 tag 推送，CI 自动发布
-git tag v0.1.0 && git push origin main --tags
+# 2. 默认只升 patch（0.5.2 → 0.5.3）；有新功能才 --minor
+python3 tools/release.py
+# 3. 推送，CI 校验 tag 与 versionName 一致后自动发布 APK 与 update.json
+git push origin main --tags
 ```
+
+版本号规则见 [VERSIONING.md](VERSIONING.md)：**小改动只升 patch**，`versionCode` 每次必须 +1。
 
 App 内的「检查更新」会读 `releases/download/v<versionName>/update.json`，校验 APK 名称、大小与 sha256 后
 **在 App 内下载并拉起系统安装器覆盖安装**（首次需要在系统里允许 HondaDash 安装未知应用）。

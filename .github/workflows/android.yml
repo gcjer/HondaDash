@@ -44,6 +44,15 @@ jobs:
             app/build/outputs/apk/debug/app-debug.apk
             app/build/outputs/apk/release/app-release.apk
 
+      - name: 校验 tag 与 versionName 一致
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          VERSION=$(grep -oE 'versionName *= *"[^"]+"' app/build.gradle.kts | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')
+          if [ "v$VERSION" != "${GITHUB_REF_NAME}" ]; then
+            echo "tag ${GITHUB_REF_NAME} 与 versionName $VERSION 不一致；App 内更新会拒绝该版本"
+            exit 1
+          fi
+
       - name: 生成自更新清单
         if: startsWith(github.ref, 'refs/tags/v')
         run: python3 tools/make_update_json.py app/build/outputs/apk/release/app-release.apk dist

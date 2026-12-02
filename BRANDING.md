@@ -10,6 +10,7 @@
 | `app/src/main/res/values/strings.xml` | `app_name`，桌面图标下的名字 |
 | `app/build.gradle.kts` | `namespace`、`applicationId`、`versionCode`、`versionName` |
 | `README.md` / `README.en.md` / `RELEASE_NOTES.md` | 文档与更新说明（`RELEASE_NOTES.md` 会被写进 `update.json`） |
+| 版本号 | 用 `python3 tools/release.py` 升，规则见 [VERSIONING.md](VERSIONING.md)（默认只升 patch） |
 
 **改包名（`applicationId`）**：只改 `applicationId` 会让 R/BuildConfig 包名与包名不一致但能编译；
 如果要连命名空间一起改，执行：
