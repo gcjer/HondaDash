@@ -140,7 +140,7 @@ internal object Launch {
 internal object CarWithSender : Sender {
     override val id = "carwith"
     override val title = "小米 CarWith"
-    override val packages = listOf("com.miui.carlink")
+    override val packages = listOf("com.miui.carlink", "com.xiaomi.carwith", "com.miui.carwith")
     override val brandKeys = listOf("xiaomi", "redmi", "poco")
     override val hint = "在小米 CarWith 里进入「CarLife → 无线连接」"
 
@@ -158,18 +158,21 @@ internal object CarWithSender : Sender {
         "com.carwith.launcher.settings.phone.carlife.CarLifeConnectActivity",
     )
 
-    override fun isInstalled(context: Context) = Launch.installed(context, packages.first())
+    override fun isInstalled(context: Context) = packages.any { Launch.installed(context, it) }
 
     override fun launch(context: Context, size: Pair<Int, Int>?, log: (String) -> Unit): Boolean {
-        val pkg = packages.first()
-        if (!isInstalled(context)) {
-            log("[SENDER] 小米 CarWith（$pkg）未安装")
+        val installed = packages.filter { Launch.installed(context, it) }
+        if (installed.isEmpty()) {
+            log("[SENDER] 小米 CarWith（${packages.first()}）未安装")
             return false
         }
-        for (activity in entries) {
-            if (Launch.component(context, pkg, activity, size, log)) return true
+        for (pkg in installed) {
+            for (activity in entries) {
+                if (Launch.component(context, pkg, activity, size, log)) return true
+            }
+            if (Launch.best(context, pkg, size, log)) return true
         }
-        return Launch.best(context, pkg, size, log)
+        return false
     }
 }
 

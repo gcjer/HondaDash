@@ -91,12 +91,16 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.lifecycleScope
 import com.hondadash.app.ui.theme.HondaDashTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private const val SUMMARIZE_LIMIT = 220
 
 class MainActivity : ComponentActivity() {
+    private data class LaunchHint(val title: String, val message: String, val action: (() -> Unit)? = null)
+    private var launchHint by mutableStateOf<LaunchHint?>(null)
     private var projection by mutableStateOf<ProjectionService?>(null)
     private var bound = false
     private var resumed by mutableStateOf(false)
@@ -517,6 +521,25 @@ class MainActivity : ComponentActivity() {
                 title = { Text("扫码失败") },
                 text = { Text(message) },
                 confirmButton = { TextButton(onClick = { qrError = null }) { Text("知道了") } },
+            )
+        }
+
+        launchHint?.let { hint ->
+            AlertDialog(
+                onDismissRequest = { launchHint = null },
+                title = { Text(hint.title) },
+                text = { Text(hint.message) },
+                confirmButton = {
+                    val action = hint.action
+                    if (action != null) {
+                        TextButton(onClick = { action(); launchHint = null }) { Text("打开系统设置") }
+                    } else {
+                        TextButton(onClick = { launchHint = null }) { Text("知道了") }
+                    }
+                },
+                dismissButton = if (hint.action != null) {
+                    { TextButton(onClick = { launchHint = null }) { Text("知道了") } }
+                } else null,
             )
         }
 
@@ -1472,6 +1495,29 @@ class MainActivity : ComponentActivity() {
             }
         } else {
             service.record("[SENDER] 已请求打开：" + (chosen?.title ?: "车联"))
+            val sender = chosen
+            lifecycleScope.launch {
+                delay(2_500)
+                val open = withContext(Dispatchers.IO) { CarLifeProbe.open() }
+                if (open.isNotEmpty() || isFinishing) return@launch
+                val version = sender?.packages?.firstNotNullOfOrNull { pkg ->
+                    runCatching { packageManager.getPackageInfo(pkg, 0).versionName }.getOrNull()
+                }
+                launchHint = when {
+                    sender == null -> null
+                    sender.id == CarWithSender.id -> LaunchHint(
+                        "小米 CarWith 需要手动打开",
+                        "CarWith ${version ?: ""} 没有对外开放「无线连接」页面。\n\n" +
+                            "请打开：设置 → 连接与共享 → CarWith → CarLife → 无线连接。\n" +
+                            "HondaDash 会继续等待最多 3 分钟，连上后自动投屏。",
+                    ) { startActivity(Intent(android.provider.Settings.ACTION_SETTINGS)) }
+                    else -> LaunchHint(
+                        sender.title + " 没有开始监听",
+                        "如果车联界面没有出现，请从桌面手动打开 " + sender.title +
+                            "，进入「无线连接」。HondaDash 会继续等待最多 3 分钟。",
+                    )
+                }
+            }
         }
     }
 

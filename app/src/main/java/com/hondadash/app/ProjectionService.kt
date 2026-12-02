@@ -413,26 +413,11 @@ class ProjectionService : Service() {
         session.attach(previewSurface)
         mutableState.update { it.copy(carLifeRunning = true, source = "在车联 App 里进入「无线连接」…") }
         receiver.execute {
-            // 车联 App 没在监听时先把它拉起来：小米 CarWith / 荣耀车联 / vivo 智能车载 / OPPO Car+ / 百度 CarLife。
-            if (CarLifeProbe.open().size < CarLifeProbe.PORTS.size) {
-                // 车联 App 由前台 Activity 拉起（Android 10+ 后台启动 Activity 会被拦），
-                // 这里只负责等它开始监听。
-                record("[SENDER] 等待 " + (CarLifeSource.primary(this)?.title ?: "车联 App") + " 开始监听…")
-                val open = waitForPorts(60, 500)
-                record("[SENDER] CarLife 端口：" + CarLifeProbe.describe(open)
-                    + " · 监听者=" + CarLifeProbe.ownerLabel(this))
-                if (open.size < CarLifeProbe.PORTS.size) {
-                    main.post {
-                        finishSource(session, "车联 App 未就绪：请打开 "
-                            + (CarLifeSource.primary(this)?.title ?: "车联 App") + "，进入「无线连接」后重试")
-                    }
-                    return@execute
-                }
-            } else {
-                record("[SENDER] 使用 " + (CarLifeSource.primary(this)?.title ?: "车联")
-                    + " · 监听者=" + CarLifeProbe.ownerLabel(this))
-            }
-            session.link.connect(45_000)
+            // 车联 App 由前台页面拉起（Android 10+ 后台启动 Activity 会被拦）。
+            // 这里不再自己轮询：CarLifeLink.connect 会重试 7 个端口，给用户留足手动打开车联的时间。
+            record("[SENDER] 等待 " + (CarLifeSource.primary(this)?.title ?: "车联 App")
+                + " 监听（最多 3 分钟，可手动打开）· 当前 " + CarLifeProbe.describe())
+            session.link.connect(180_000)
         }
         if (autoOutput) prepareInstrument()
         main.postDelayed({
@@ -444,7 +429,7 @@ class ProjectionService : Service() {
             if (source === session && !session.hasPicture) {
                 finishSource(session, "等待 CarLife 首帧超时，请检查车联 App 版本和界面")
             }
-        }, 120_000)
+        }, 240_000)
     }
 
     private fun prepareInstrument() {
