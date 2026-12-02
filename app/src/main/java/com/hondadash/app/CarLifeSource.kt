@@ -26,14 +26,38 @@ internal object CarLifeSource {
         Component("com.baidu.carlife", "百度 CarLife", null),
     )
 
-    /** 只返回「装了且能启动」的车联 App。 */
+    private const val PREFS = "carlife_source"
+    private const val SOURCE = "package"
+
+    /** 官方下载页（没有车联 App 时引导安装）。 */
+    const val INSTALL_URL = "https://carlife.baidu.com/"
+
+    /** 只返回「装了且能启动」的车联 App，顺序即优先级：Car+ 在前。 */
     fun installed(context: Context): List<Component> = CANDIDATES.filter { launchable(context, it) }
 
-    fun primary(context: Context): Component? = installed(context).firstOrNull()
+    /** 用户手动选的来源；没选过或已卸载则返回 null。 */
+    fun selected(context: Context): Component? {
+        val packageName = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(SOURCE, null) ?: return null
+        return installed(context).firstOrNull { it.packageName == packageName }
+    }
 
-    /** 首页副标题用。 */
-    fun describe(context: Context): String =
-        primary(context)?.title ?: "未检测到车联 App（需要 OPPO Car+）"
+    fun remember(context: Context, component: Component?) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(SOURCE, component?.packageName).apply()
+    }
+
+    /** 实际会用的来源：手动选的优先；否则自动挑「OPPO Car+ → 百度 CarLife」第一个装了的。 */
+    fun primary(context: Context): Component? = selected(context) ?: installed(context).firstOrNull()
+
+    fun installedAny(context: Context): Boolean = installed(context).isNotEmpty()
+
+    /** 首页副标题 / 设置里显示用。 */
+    fun describe(context: Context): String = when {
+        selected(context) != null -> selected(context)!!.title + "（手动）"
+        primary(context) != null -> "自动 · " + primary(context)!!.title
+        else -> "未检测到车联 App"
+    }
 
     fun launch(context: Context, component: Component): Intent? {
         val direct = component.activity?.let {

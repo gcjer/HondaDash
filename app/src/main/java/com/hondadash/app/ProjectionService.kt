@@ -184,25 +184,6 @@ class ProjectionService : Service() {
     }
 
     /** 清空日志：文件 + 内存列表 + 历史导出文件，全都清掉，然后留一条"已清空"。 */
-    /** 逐个请求候选画布，把 CarLife 真正接受的尺寸记下来。 */
-    internal fun probeCanvas() {
-        if (source != null) {
-            record("请先停止 CarLife 会话再探测画布（当前会话会占用 CarLife 的连接）")
-            return
-        }
-        record("开始探测 CarLife 画布（需要 Car+ 在 CarLife 界面，约 20~30 秒）")
-        receiver.execute {
-            runCatching {
-                CanvasProbe.probe(this) { line -> record(line) }
-            }.onFailure { record("画布探测失败：" + (it.message ?: it.javaClass.simpleName)) }
-            record("画布探测结束，当前使用：" + CarLifeCanvases.preferred(
-                this,
-                HondaProfile.profile.width(),
-                HondaProfile.profile.height(),
-            ).let { it.first.toString() + "×" + it.second })
-        }
-    }
-
     internal fun clearLogs() {
         Diagnostics.clear(this)
         mutableState.update { it.copy(logs = emptyList()) }
@@ -252,16 +233,11 @@ class ProjectionService : Service() {
         if (source != null) return
         if (state.value.testPattern) stopOutput()
         keepRunning()
-        // 向 CarLife 申请的画布：优先用「画布探测」实测被接受的尺寸（CarLife 只认白名单），
-        // 没有实测结果时，仪表尺寸若在白名单内就用它，否则兜底 848×480。
+        // 向 CarLife 申请「车机分辨率」：把它填进 Car+ → 智慧车载 → 自定义分辨率，
+        // CarLife 就会按这个比例重排 UI。没有学习值时用预设兜底。
         val learned = LearnedSizes.lookup(this)
-        val canvas = CarLifeCanvases.preferred(
-            this,
-            learned?.width ?: HondaProfile.profile.width(),
-            learned?.height ?: HondaProfile.profile.height(),
-        )
-        val canvasWidth = canvas.first
-        val canvasHeight = canvas.second
+        val canvasWidth = (learned?.width ?: HondaProfile.profile.width()) and 1.inv()
+        val canvasHeight = (learned?.height ?: HondaProfile.profile.height()) and 1.inv()
         record("向 CarLife 申请画布 ${canvasWidth}×${canvasHeight}（Car+ 智慧车载里的自定义分辨率应填同一个值）")
         val session = CarLifeSession(canvasWidth, canvasHeight, state.value.fps)
         source = session
@@ -312,15 +288,9 @@ class ProjectionService : Service() {
 
     // ------------------------------------------------------------ 投屏
 
-    internal fun startCalibration() = startOutput("calibration")
-
-    internal fun startOutput(testPattern: Boolean) = startOutput(if (testPattern) "test" else "car")
-
-    private fun startOutput(mode: String) {
-        val testPattern = mode != "car"
-        val calibration = mode == "calibration"
+    internal fun startOutput(testPattern: Boolean) {
         val target = route ?: return
-        if ((mode == "car" && source == null) || output != null) return
+        if ((!testPattern && source == null) || output != null) return
         keepRunning()
         lateinit var session: InstrumentOutput
         var failed: String? = null
@@ -344,7 +314,6 @@ class ProjectionService : Service() {
                     if (output === session) stopOutput(failed ?: "仪表投屏会话已结束")
                 }
             },
-            calibration = calibration,
             onLearned = { width, height, huid, name ->
                 main.post {
                     LearnedSizes.remember(this, huid, name, width, height)
@@ -371,11 +340,7 @@ class ProjectionService : Service() {
             it.copy(
                 outputRunning = true,
                 testPattern = testPattern,
-                output = when (mode) {
-                    "calibration" -> "正在发送校准图（圆应为正圆）"
-                    "test" -> "正在发送动态测试图"
-                    else -> "等待 CarLife 画面"
-                },
+                output = if (testPattern) "正在发送动态测试图" else "等待 CarLife 画面",
             )
         }
         sender.execute { session.run() }

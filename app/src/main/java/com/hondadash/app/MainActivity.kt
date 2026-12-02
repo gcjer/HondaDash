@@ -173,29 +173,6 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        fun enterCarLife() {
-            service?.record("开始尝试进入 CarLife（端口 " + ports + "）")
-            lifecycleScope.launch {
-                val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    val component = CarLifeSource.primary(this@MainActivity) ?: run {
-                        service?.record("未检测到车联组件，无法枚举 Activity")
-                        return@withContext null
-                    }
-                    CarLifeProbe.enterCarLife(
-                        this@MainActivity,
-                        component.packageName,
-                        log = { line -> service?.record(line) },
-                    )
-                }
-                val open = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { CarLifeProbe.open() }
-                ports = "${open.size}/${CarLifeProbe.PORTS.size}"
-                service?.record(
-                    if (result == null) "尝试结束：没有入口让 7 个端口全部打开（" + ports + "）"
-                    else "尝试结束：可用入口 " + result.className + "（" + ports + "）",
-                )
-            }
-        }
-
         fun check(manual: Boolean) {
             if (checking) return
             checking = true
@@ -321,7 +298,12 @@ class MainActivity : ComponentActivity() {
                         ) {
                             when (visible) {
                                 Page.HOME -> if (service == null) Waiting()
-                                else Home(service, state, fullscreen = { fullscreen = true }, openInstrument = { page = Page.INSTRUMENT })
+                                else Home(
+                                    service, state,
+                                    fullscreen = { fullscreen = true },
+                                    openInstrument = { page = Page.INSTRUMENT },
+                                    onShow = { title, message, url -> detail = Detail(title, message, url = url) },
+                                )
                                 Page.INSTRUMENT -> if (service != null) Instrument(service, state)
                                 Page.SETTINGS -> Settings(
                                     state = state, idle = idle, automatic = automatic, accelerated = accelerated,
@@ -337,7 +319,7 @@ class MainActivity : ComponentActivity() {
                                     service = service, onLogs = { page = Page.LOGS }, onAbout = { page = Page.ABOUT },
                                     onCheck = { check(true) }, checking = checking,
                                     ports = ports, probing = probing,
-                                    onProbePorts = { probePorts() }, onEnterCarLife = { enterCarLife() },
+                                    onProbePorts = { probePorts() },
                                     onShow = { title, message, url -> detail = Detail(title, message, url = url) },
                                 )
                                 Page.LOGS -> Logs(state, service)
@@ -571,14 +553,50 @@ class MainActivity : ComponentActivity() {
         state: ProjectionState,
         fullscreen: () -> Unit,
         openInstrument: () -> Unit,
+        onShow: (String, String, String?) -> Unit,
     ) {
         Card {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                var sourceMenu by remember { mutableStateOf(false) }
+                var sourceLabel by remember { mutableStateOf(CarLifeSource.describe(this@MainActivity)) }
                 androidx.compose.foundation.layout.Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("Honda CarLife", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Box {
+                            androidx.compose.foundation.layout.Row(
+                                Modifier.clickable(enabled = !state.carLifeRunning) { sourceMenu = true },
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    CarLifeSource.primary(this@MainActivity)?.title ?: "选择车联来源",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Icon(
+                                    Icons.AutoMirrored.Outlined.KeyboardArrowRight, null,
+                                    Modifier.padding(start = 2.dp).size(18.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            DropdownMenu(sourceMenu, { sourceMenu = false }) {
+                                DropdownMenuItem(text = { Text("自动（优先 OPPO Car+）") }, onClick = {
+                                    CarLifeSource.remember(this@MainActivity, null)
+                                    sourceLabel = CarLifeSource.describe(this@MainActivity)
+                                    sourceMenu = false
+                                })
+                                CarLifeSource.installed(this@MainActivity).forEach { component ->
+                                    DropdownMenuItem(text = { Text(component.title) }, onClick = {
+                                        CarLifeSource.remember(this@MainActivity, component)
+                                        sourceLabel = CarLifeSource.describe(this@MainActivity)
+                                        sourceMenu = false
+                                    })
+                                }
+                                if (!CarLifeSource.installedAny(this@MainActivity)) {
+                                    DropdownMenuItem(text = { Text("未安装任何车联 App") }, enabled = false, onClick = {})
+                                }
+                            }
+                        }
                         Text(
-                            if (state.carLifeRunning) state.source else CarLifeSource.describe(this@MainActivity) + " · 未启动",
+                            if (state.carLifeRunning) state.source else sourceLabel + " · 未启动",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 2,
@@ -638,6 +656,23 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 }
+                val source = CarLifeSource.primary(this@MainActivity)
+                if (source == null) {
+                    OutlinedButton(
+                        onClick = {
+                            onShow(
+                                "未检测到车联 App",
+                                "本应用需要手机上有车联 App 才能取到画面：\n\n" +
+                                    "• OPPO / 一加：系统自带「Car+ 车联」（智慧车载）\n" +
+                                    "• 其它机型：安装「百度 CarLife」手机版，打开后进入「车机互联」\n\n" +
+                                    "装好后回到本页，标题处会显示「自动 · 百度 CarLife」。",
+                                CarLifeSource.INSTALL_URL,
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                        shape = RoundedCornerShape(16.dp),
+                    ) { Text("未安装车联 App · 了解如何安装") }
+                }
                 Button(
                     onClick = {
                         if (state.carLifeRunning) service.stopCarLife()
@@ -646,10 +681,13 @@ class MainActivity : ComponentActivity() {
                             openCarLife(this@MainActivity, service)
                         }
                     },
+                    enabled = source != null || state.carLifeRunning,
                     modifier = Modifier.fillMaxWidth().height(52.dp),
                     shape = RoundedCornerShape(16.dp),
                 ) {
-                    Text(if (state.carLifeRunning) "停止 Honda CarLife" else "启动 Honda CarLife",
+                    Text(
+                        if (state.carLifeRunning) "停止 " + (source?.title ?: "车联")
+                        else "启动 " + (source?.title ?: "车联"),
                         style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 }
             }
@@ -735,10 +773,7 @@ class MainActivity : ComponentActivity() {
             Separator()
             Item("动态测试图", if (state.outputRunning && state.testPattern) "进行中" else null,
                 enabled = state.connected && !state.outputRunning) { service.startOutput(true) }
-            Separator()
-            Item("校准测试图", "圆应为正圆", enabled = state.connected && !state.outputRunning) {
-                service.startCalibration()
-            }
+
             if (state.outputRunning) {
                 Separator()
                 Item("停止投屏", null) { service.pauseOutput() }
@@ -780,7 +815,6 @@ class MainActivity : ComponentActivity() {
         ports: String,
         probing: Boolean,
         onProbePorts: () -> Unit,
-        onEnterCarLife: () -> Unit,
         onShow: (String, String, String?) -> Unit,
     ) {
         Section("画面")
@@ -802,18 +836,13 @@ class MainActivity : ComponentActivity() {
             Box {
                 Item(
                     "画面适配",
-                    when (state.scale) {
-                        StreamProfile.Scale.FIT -> "适应"
-                        StreamProfile.Scale.CROP -> "铺满"
-                        StreamProfile.Scale.STRETCH -> "拉伸"
-                    },
+                    if (state.scale == StreamProfile.Scale.CROP) "铺满" else "适应",
                     enabled = !state.outputRunning,
                 ) { scaleMenu = true }
                 DropdownMenu(scaleMenu, { scaleMenu = false }) {
                     listOf(
                         StreamProfile.Scale.FIT to "适应（留黑边）",
                         StreamProfile.Scale.CROP to "铺满（裁边）",
-                        StreamProfile.Scale.STRETCH to "拉伸（会变形）",
                     ).forEach { (scale, title) ->
                         DropdownMenuItem(text = { Text(title) }, onClick = {
                             service?.selectScale(scale)
@@ -833,10 +862,6 @@ class MainActivity : ComponentActivity() {
             Item("清除学习尺寸", state.learned.ifBlank { "暂无" }, enabled = service != null) { service?.clearLearned() }
             Separator()
             Item("CarLife 端口", if (probing) "探测中…" else ports, enabled = !probing) { onProbePorts() }
-            Separator()
-            Item("尝试进入 CarLife", "逐个入口试", enabled = service != null) { onEnterCarLife() }
-            Separator()
-            Item("探测 CarLife 画布", "找可用的竖屏尺寸", enabled = service != null) { service?.probeCanvas() }
             Separator()
             Item("车联生态", CarLinkEcosystem.usable(this@MainActivity).joinToString("、") { it.title }.ifBlank { "未检测到" }) {
                 onShow("车联生态", CarLinkEcosystem.report(this@MainActivity), null)

@@ -56,7 +56,7 @@ public final class MirrorSession {
     private volatile TouchSink touchSink;
 
     public MirrorSession(android.content.Context context, Route route, StreamProfile profile,
-                         FrameSource source, Listener listener, boolean calibration) {
+                         FrameSource source, Listener listener) {
         this.context = context.getApplicationContext();
         this.route = route;
         this.profile = profile;
@@ -64,10 +64,6 @@ public final class MirrorSession {
         this.source = source != null ? source : (canvas, paint, frame) -> {
             // 测试图按实际画布等比缩放居中（协商尺寸可能与预设不同），竖屏仪表不拉伸
             int canvasWidth = canvas.getWidth(), canvasHeight = canvas.getHeight();
-            if (calibration) {
-                TestPattern.drawCalibration(canvas, paint);
-                return true;
-            }
             canvas.drawColor(android.graphics.Color.BLACK);
             float scale = Math.min(canvasWidth / 848f, canvasHeight / 480f);
             canvas.save();
