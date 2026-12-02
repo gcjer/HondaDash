@@ -42,6 +42,8 @@ internal data class ProjectionState(
     val carlifeCanvas: String = "AUTO",
     /** 最近一次协商结果，例如「768×432（请求 480×640 被忽略）」。 */
     val carLifeCanvasResult: String = "",
+    /** 仪表 IP：空 = 自动（当前 Wi-Fi 网关）。 */
+    val dashIp: String = "",
 
     val logs: List<String> = emptyList(),
 )
@@ -82,6 +84,7 @@ class ProjectionService : Service() {
                 dashHeight = HondaProfile.profile.height(),
                 learned = learnedLabel(),
                 carlifeCanvas = settings.getString("carlife_canvas", "AUTO") ?: "AUTO",
+                dashIp = settings.getString("dash_ip", "") ?: "",
                 scale = when (settings.getString("scale", StreamProfile.Scale.FIT.name)) {
                     StreamProfile.Scale.CROP.name -> StreamProfile.Scale.CROP
                     StreamProfile.Scale.CROP_LEFT.name -> StreamProfile.Scale.CROP_LEFT
@@ -115,7 +118,8 @@ class ProjectionService : Service() {
         record(WifiRoute.describe(this))
         mutableState.update { it.copy(connecting = true, connection = "正在读取当前 Wi-Fi…") }
         runCatching { WifiRoute.current(this) }
-            .onSuccess { next ->
+            .onSuccess { base ->
+                val next = applyDashIp(base)
                 if (next == route) {
                     mutableState.update { it.copy(connecting = false, connected = true, connection = "已连接 " + next.name()) }
                     return@onSuccess
@@ -139,6 +143,24 @@ class ProjectionService : Service() {
                     it.copy(connecting = false, connected = false, connection = failure.message ?: "无法使用当前 Wi-Fi")
                 }
             }
+    }
+
+    /** 手填了仪表 IP 就用它替换网关地址。 */
+    private fun applyDashIp(base: Route): Route {
+        val ip = settings.getString("dash_ip", "")?.trim().orEmpty()
+        if (ip.isEmpty()) return base
+        val remote = runCatching { java.net.InetAddress.getByName(ip) as java.net.Inet4Address }.getOrNull() ?: run {
+            record("仪表 IP 无效：" + ip + "，仍用网关 " + base.remote().hostAddress)
+            return base
+        }
+        return Route(base.name(), base.iface(), base.local(), remote, base.network())
+    }
+
+    internal fun selectDashIp(ip: String) {
+        settings.edit().putString("dash_ip", ip).apply()
+        route = null
+        mutableState.update { it.copy(dashIp = ip, connected = false, connection = "仪表未连接") }
+        record(if (ip.isBlank()) "仪表 IP：自动（网关）" else "仪表 IP：$ip")
     }
 
     internal fun disconnect() {

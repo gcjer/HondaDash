@@ -51,7 +51,11 @@ internal object CanvasNegotiation {
             link.setAutoStartVideo(false)
             link.connect(6_000)
             if (!connected.await(10, TimeUnit.SECONDS)) {
-                onLine("首轮画布协商未完成（端口没开或 CarLife 未就绪），探测中止")
+                onLine("首轮画布协商未完成（端口没开或车联 App 未就绪），探测中止")
+                return results
+            }
+            if (first.get() == 0) {
+                onLine("首轮没有拿到画布回包，探测中止：请确认车联 App 停在 CarLife 界面后重试")
                 return results
             }
             onLine("首轮：请求 " + (dash?.let { "${it.first}×${it.second}" } ?: "480×640") + " → 回 "
@@ -60,11 +64,17 @@ internal object CanvasNegotiation {
                 dash?.let { add(it) }
                 addAll(SIZES)
             }.distinct()
-            for ((width, height) in sizes) {
+            var misses = 0
+            loop@ for ((width, height) in sizes) {
                 for (dpi in DPIS) {
                     val reply = link.renegotiate(width, height, fps, dpi, 3_000)
                     val text = reply?.let { "${it[0]}×${it[1]}@${it[2]}" }
                     val honored = reply != null && reply[0] == width && reply[1] == height
+                    misses = if (reply == null) misses + 1 else 0
+                    if (misses >= 4) {
+                        onLine("连续 4 次无回包，探测提前结束（会话可能已断）")
+                        break@loop
+                    }
                     results += Attempt(width, height, dpi, text, honored)
                     onLine("请求 ${width}×${height}@${fps}" + (if (dpi > 0) " dpi=$dpi" else " 无 dpi")
                         + " → " + (text ?: "无回包") + if (honored) "  ✅ 接受" else "")

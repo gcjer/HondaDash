@@ -948,6 +948,46 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        Section("仪表")
+        Card {
+            var ipEdit by remember { mutableStateOf<String?>(null) }
+            Item("仪表 IP", if (state.dashIp.isBlank()) "自动（网关）" else state.dashIp) {
+                ipEdit = if (state.dashIp.isBlank()) "" else state.dashIp
+            }
+            ipEdit?.let { text ->
+                val valid = text.isBlank() || text.trim().matches(Regex("(?:\\d{1,3}\\.){3}\\d{1,3}"))
+                AlertDialog(
+                    onDismissRequest = { ipEdit = null },
+                    title = { Text("仪表 IP") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedTextField(
+                                value = text,
+                                onValueChange = { ipEdit = it },
+                                singleLine = true,
+                                isError = !valid,
+                                label = { Text("例如 192.168.6.1，留空为自动") },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Text(
+                                "自动 = 当前 Wi-Fi 的网关。若仪表不在网关地址（探测 10930 一直 ECONNREFUSED），" +
+                                    "就在这里手填仪表 IP。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(enabled = valid, onClick = {
+                            service?.selectDashIp(text.trim())
+                            ipEdit = null
+                        }) { Text("保存") }
+                    },
+                    dismissButton = { TextButton(onClick = { ipEdit = null }) { Text("取消") } },
+                )
+            }
+        }
+
         Section("诊断")
         Card {
             Item("导出日志", "文本文件", enabled = service != null) { service?.exportDiagnostics() }
@@ -959,8 +999,6 @@ class MainActivity : ComponentActivity() {
             Item("CarLife 端口", if (probing) "探测中…" else ports, enabled = !probing) { onProbePorts() }
             Separator()
             Item("测试画面源分辨率", "无需车机，点一次即可", enabled = service != null) { service?.testSourceResolution() }
-            Separator()
-            Item("协商画面源画布", "试尺寸 × DPI", enabled = service != null) { service?.probeCanvasNegotiation() }
             Separator()
             Item("车联生态", CarLinkEcosystem.usable(this@MainActivity).joinToString("、") { it.title }.ifBlank { "未检测到" }) {
                 onShow("车联生态", CarLinkEcosystem.report(this@MainActivity), null)
