@@ -181,6 +181,7 @@ class ProjectionService : Service() {
         appendLine("仪表路由: " + (active?.let { it.iface() + " " + it.local().hostAddress + " → " + it.remote().hostAddress } ?: "未连接")
             + " · " + current.connection)
         appendLine("投屏: " + current.output + " · 运行=" + current.outputRunning + " · 测试图=" + current.testPattern)
+        appendLine("CarLife 端口: " + CarLifeProbe.describe())
         appendLine("CarLife 组件: " + CarLifeSource.installed(this@ProjectionService).joinToString("、") { it.title + "(" + it.packageName + ")" }
             .ifBlank { "未检测到" })
     }

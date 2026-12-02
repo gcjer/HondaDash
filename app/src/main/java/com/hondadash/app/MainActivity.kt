@@ -154,9 +154,47 @@ class MainActivity : ComponentActivity() {
         var accelerated by remember { mutableStateOf(GithubFetch.accelerated(this@MainActivity)) }
         var detail by remember { mutableStateOf<Detail?>(null) }
         var install by remember { mutableStateOf<Installing?>(null) }
+        var ports by remember { mutableStateOf("—") }
+        var probing by remember { mutableStateOf(false) }
+
         val service = projection
         val state = service?.state?.collectAsState()?.value ?: ProjectionState()
         val idle = service != null && !state.carLifeRunning && !state.outputRunning && !state.connecting
+
+        fun probePorts() {
+            if (probing) return
+            probing = true
+            lifecycleScope.launch {
+                val open = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { CarLifeProbe.open() }
+                ports = "${open.size}/${CarLifeProbe.PORTS.size}"
+                service?.record("CarLife 端口：" + CarLifeProbe.describe(open))
+                if (open.isEmpty()) service?.record("7 个端口都没在监听：先在 Car+ 里进到 CarLife 界面再探")
+                probing = false
+            }
+        }
+
+        fun enterCarLife() {
+            service?.record("开始尝试进入 CarLife（端口 " + ports + "）")
+            lifecycleScope.launch {
+                val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val component = CarLifeSource.primary(this@MainActivity) ?: run {
+                        service?.record("未检测到车联组件，无法枚举 Activity")
+                        return@withContext null
+                    }
+                    CarLifeProbe.enterCarLife(
+                        this@MainActivity,
+                        component.packageName,
+                        log = { line -> service?.record(line) },
+                    )
+                }
+                val open = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { CarLifeProbe.open() }
+                ports = "${open.size}/${CarLifeProbe.PORTS.size}"
+                service?.record(
+                    if (result == null) "尝试结束：没有入口让 7 个端口全部打开（" + ports + "）"
+                    else "尝试结束：可用入口 " + result.className + "（" + ports + "）",
+                )
+            }
+        }
 
         fun check(manual: Boolean) {
             if (checking) return
@@ -212,6 +250,9 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        LaunchedEffect(page) {
+            if (page == Page.SETTINGS && ports == "—") probePorts()
+        }
         LaunchedEffect(resumed, idle, automatic, checking, page) {
             if (resumed && idle && automatic && !checking && page == Page.HOME && AndroidUpdates.isDue(this@MainActivity)) {
                 delay(2_000)
@@ -295,6 +336,8 @@ class MainActivity : ComponentActivity() {
                                     },
                                     service = service, onLogs = { page = Page.LOGS }, onAbout = { page = Page.ABOUT },
                                     onCheck = { check(true) }, checking = checking,
+                                    ports = ports, probing = probing,
+                                    onProbePorts = { probePorts() }, onEnterCarLife = { enterCarLife() },
                                 )
                                 Page.LOGS -> Logs(state, service)
                                 Page.ABOUT -> About(service) { title, message, url -> detail = Detail(title, message, url = url) }
@@ -706,6 +749,10 @@ class MainActivity : ComponentActivity() {
         onAbout: () -> Unit,
         onCheck: () -> Unit,
         checking: Boolean,
+        ports: String,
+        probing: Boolean,
+        onProbePorts: () -> Unit,
+        onEnterCarLife: () -> Unit,
     ) {
         Section("画面")
         Card {
@@ -730,6 +777,10 @@ class MainActivity : ComponentActivity() {
             Item("查看日志", state.logs.size.toString() + " 条") { onLogs() }
             Separator()
             Item("清除学习尺寸", state.learned.ifBlank { "暂无" }, enabled = service != null) { service?.clearLearned() }
+            Separator()
+            Item("CarLife 端口", if (probing) "探测中…" else ports, enabled = !probing) { onProbePorts() }
+            Separator()
+            Item("尝试进入 CarLife", "逐个入口试", enabled = service != null) { onEnterCarLife() }
         }
 
         Section("更新")
