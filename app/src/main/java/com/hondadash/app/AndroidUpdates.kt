@@ -1,14 +1,18 @@
 package com.hondadash.app
 
 import android.content.Context
-import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.URL
-import javax.net.ssl.HttpsURLConnection
 
+/**
+ * 读取 GitHub Releases 里的更新清单（`update.json`）。
+ *
+ * <p>清单本身始终从 GitHub 获取（直连，失败才走加速前缀），并且对内容做严格校验：
+ * tag 必须等于 `v<versionName>`，附件里必须有清单与 APK，地址/大小/sha256 必须对得上。
+ * APK 下载完还要再校验 sha256 与包签名，所以加速代理无法投毒。
+ */
 internal object AndroidUpdates {
     const val REPO = Brand.REPO
     private const val API = Brand.API
@@ -34,7 +38,7 @@ internal object AndroidUpdates {
         val size: Long,
     )
 
-    private data class Candidate(val release: Release, val assets: JSONArray, val published: String)
+    private data class Candidate(val release: Release, val assets: JSONArray)
 
     fun isDue(context: Context): Boolean {
         val next = context.getSharedPreferences("android_updates", Context.MODE_PRIVATE).getLong("next_check", 0)
@@ -48,86 +52,48 @@ internal object AndroidUpdates {
             .apply()
     }
 
-    suspend fun history(): List<Release> = withContext(Dispatchers.IO) {
-        candidates().map { it.release }
-    }
-
-    suspend fun inspect(): Update? = withContext(Dispatchers.IO) {
-        val latest = JSONObject(read("$API/latest", 1024 * 1024))
-        candidate(latest)?.let(::metadata)
-    }
-
-    private fun candidates(): List<Candidate> {
-        val result = mutableListOf<Candidate>()
-        for (page in 1..5) {
-            val values = JSONArray(read("$API?per_page=30&page=$page", 4 * 1024 * 1024))
-            for (index in 0 until values.length()) {
-                candidate(values.getJSONObject(index))?.let(result::add)
-            }
-            if (values.length() < 30) break
-        }
-        return result.sortedByDescending { it.published }
+    suspend fun inspect(context: Context): Update? = withContext(Dispatchers.IO) {
+        val latest = JSONObject(GithubFetch.readText(context, "$API/latest", 1024 * 1024))
+        candidate(latest)?.let { metadata(context, it) }
     }
 
     private fun candidate(entry: JSONObject): Candidate? {
         val tag = entry.getString("tag_name")
         if (entry.optBoolean("draft") || entry.optBoolean("prerelease") || !safeTag.matches(tag)) return null
         val assets = entry.optJSONArray("assets") ?: return null
-        val manifest = assets.asset(MANIFEST) ?: return null
-        return Candidate(Release(tag, entry.optString("name", tag), entry.optString("body")),
-            assets, maxOf(entry.optString("published_at"), manifest.optString("created_at")))
+        if (assets.asset(MANIFEST) == null) return null
+        return Candidate(Release(tag, entry.optString("name", tag), entry.optString("body")), assets)
     }
 
-    private fun metadata(candidate: Candidate): Update {
+    private fun metadata(context: Context, candidate: Candidate): Update {
         val tag = candidate.release.tag
         val manifest = checkNotNull(candidate.assets.asset(MANIFEST))
         val manifestUrl = "$REPO/releases/download/$tag/$MANIFEST"
         check(manifest.getString("browser_download_url") == manifestUrl && manifest.getLong("size") in 1..131_072) {
-            "Android 更新清单地址或大小无效"
+            "更新清单地址或大小无效"
         }
-        val json = JSONObject(read(manifestUrl, 131_072))
+        val json = JSONObject(GithubFetch.readText(context, manifestUrl, 131_072))
         val version = json.getString("versionName")
         val build = json.getInt("versionCode")
         val minSdk = json.optInt("minSdk", 26)
         val apk = json.getString("apkName")
         val sha256 = json.getString("sha256")
-        check(tag == "v$version" &&
-            build > 0 && minSdk >= 26 && safeApk.matches(apk) && digest.matches(sha256)
-        ) { "Android 更新清单内容无效" }
+        check(
+            tag == "v$version" &&
+                build > 0 && minSdk >= 26 && safeApk.matches(apk) && digest.matches(sha256)
+        ) { "更新清单内容无效" }
         val download = "$REPO/releases/download/$tag/$apk"
         val asset = checkNotNull(candidate.assets.asset(apk)) { "发布中缺少 APK 附件" }
         val assetDigest = asset.optString("digest")
         val size = asset.getLong("size")
-        check(asset.getString("browser_download_url") == download && size > 0 && (!json.has("size") || json.getLong("size") == size) &&
-            (assetDigest.isBlank() || assetDigest == "null" || assetDigest.equals("sha256:$sha256", true))
+        check(
+            asset.getString("browser_download_url") == download && size > 0 &&
+                (!json.has("size") || json.getLong("size") == size) &&
+                (assetDigest.isBlank() || assetDigest == "null" || assetDigest.equals("sha256:$sha256", true))
         ) { "APK 附件与更新清单不一致" }
         return Update(candidate.release, version, build, minSdk, json.optString("notes"), download, sha256, size)
     }
 
     private fun JSONArray.asset(name: String): JSONObject? =
         (0 until length()).map { getJSONObject(it) }.singleOrNull { it.optString("name") == name }
-
-    private fun read(address: String, limit: Int): String {
-        val connection = URL(address).openConnection() as HttpsURLConnection
-        connection.connectTimeout = 7000
-        connection.readTimeout = 7000
-        connection.setRequestProperty("User-Agent", Brand.NAME + "-Android/" + BuildConfig.VERSION_NAME)
-        try {
-            check(connection.responseCode == 200) { "GitHub 返回 HTTP " + connection.responseCode }
-            val bytes = connection.inputStream.use { stream ->
-                val result = java.io.ByteArrayOutputStream()
-                val buffer = ByteArray(8192)
-                while (true) {
-                    val read = stream.read(buffer)
-                    if (read < 0) break
-                    check(result.size() + read <= limit) { "GitHub 响应超出大小限制" }
-                    result.write(buffer, 0, read)
-                }
-                result.toByteArray()
-            }
-            return bytes.toString(Charsets.UTF_8)
-        } finally {
-            connection.disconnect()
-        }
-    }
 }

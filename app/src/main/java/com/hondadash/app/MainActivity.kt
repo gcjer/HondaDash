@@ -80,6 +80,7 @@ import androidx.compose.ui.graphics.Color as UiColor
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -148,6 +149,7 @@ class MainActivity : ComponentActivity() {
             mutableStateOf(getSharedPreferences("android_updates", MODE_PRIVATE).getBoolean("enabled", false))
         }
         var checking by remember { mutableStateOf(false) }
+        var accelerated by remember { mutableStateOf(GithubFetch.accelerated(this@MainActivity)) }
         var detail by remember { mutableStateOf<Detail?>(null) }
         var install by remember { mutableStateOf<Installing?>(null) }
         val service = projection
@@ -159,7 +161,7 @@ class MainActivity : ComponentActivity() {
             checking = true
             lifecycleScope.launch {
                 try {
-                    val update = AndroidUpdates.inspect()
+                    val update = AndroidUpdates.inspect(this@MainActivity)
                     AndroidUpdates.markChecked(this@MainActivity, true)
                     val current = projection?.state?.value
                     val stillIdle = current != null && !current.carLifeRunning && !current.outputRunning && !current.connecting
@@ -215,9 +217,19 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        BackHandler(enabled = fullscreen || page != Page.HOME) {
-            if (fullscreen) fullscreen = false else page = Page.HOME
+        fun parent(target: Page): Page? = when (target) {
+            Page.HOME -> null
+            Page.INSTRUMENT, Page.SETTINGS -> Page.HOME
+            Page.LOGS, Page.ABOUT -> Page.SETTINGS
         }
+        fun back() {
+            if (fullscreen) {
+                fullscreen = false
+            } else {
+                parent(page)?.let { page = it }
+            }
+        }
+        BackHandler(enabled = fullscreen || page != Page.HOME) { back() }
 
         // 全屏时隐藏状态栏/导航栏，退出时恢复
         LaunchedEffect(fullscreen) {
@@ -245,8 +257,9 @@ class MainActivity : ComponentActivity() {
             }
         } else {
             Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
-                Column(Modifier.fillMaxSize().padding(padding).statusBarsPadding()) {
-                    TopBar(page, onSettings = { page = Page.SETTINGS })
+                // 注意：Scaffold 的 padding 已包含状态栏 inset，这里不能再 statusBarsPadding()，否则顶部空一大块
+                Column(Modifier.fillMaxSize().padding(padding)) {
+                    TopBar(page, onBack = { back() }, onSettings = { page = Page.SETTINGS })
                     AnimatedContent(
                         targetState = page,
                         modifier = Modifier.fillMaxSize(),
@@ -260,19 +273,27 @@ class MainActivity : ComponentActivity() {
                     ) { visible ->
                         Column(
                             Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                                .padding(horizontal = 20.dp, vertical = 8.dp),
+                                .padding(horizontal = 20.dp, vertical = 4.dp),
                             verticalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
                             when (visible) {
                                 Page.HOME -> if (service == null) Waiting()
                                 else Home(service, state, fullscreen = { fullscreen = true }, openInstrument = { page = Page.INSTRUMENT })
                                 Page.INSTRUMENT -> if (service != null) Instrument(service, state)
-                                Page.SETTINGS -> Settings(state, idle, automatic, onAutomatic = {
-                                    automatic = it
-                                    getSharedPreferences("android_updates", MODE_PRIVATE).edit()
-                                        .putBoolean("enabled", it).apply()
-                                }, service = service, onLogs = { page = Page.LOGS }, onAbout = { page = Page.ABOUT },
-                                    onCheck = { check(true) }, checking = checking)
+                                Page.SETTINGS -> Settings(
+                                    state = state, idle = idle, automatic = automatic, accelerated = accelerated,
+                                    onAutomatic = {
+                                        automatic = it
+                                        getSharedPreferences("android_updates", MODE_PRIVATE).edit()
+                                            .putBoolean("enabled", it).apply()
+                                    },
+                                    onAccelerated = {
+                                        accelerated = it
+                                        GithubFetch.setAccelerated(this@MainActivity, it)
+                                    },
+                                    service = service, onLogs = { page = Page.LOGS }, onAbout = { page = Page.ABOUT },
+                                    onCheck = { check(true) }, checking = checking,
+                                )
                                 Page.LOGS -> Logs(state, service)
                                 Page.ABOUT -> About(service) { title, message, url -> detail = Detail(title, message, url = url) }
                             }
@@ -371,9 +392,9 @@ class MainActivity : ComponentActivity() {
     // ------------------------------------------------------------------ 顶部与通用件
 
     @Composable
-    private fun TopBar(page: Page, onSettings: () -> Unit) {
+    private fun TopBar(page: Page, onBack: () -> Unit, onSettings: () -> Unit) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 20.dp, vertical = 8.dp),
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 20.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (page == Page.HOME) {
@@ -395,7 +416,7 @@ class MainActivity : ComponentActivity() {
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = { onBackPressedDispatcher.onBackPressed() }) { Text("返回") }
+                TextButton(onClick = onBack) { Text("返回") }
             }
             Spacer(Modifier.weight(1f))
             if (page == Page.HOME) {
@@ -465,13 +486,23 @@ class MainActivity : ComponentActivity() {
         ) {
             Text(
                 label,
-                Modifier.weight(1f),
+                Modifier.weight(1f, fill = false),
                 style = MaterialTheme.typography.bodyLarge,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
                 color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
             )
             if (detail != null) {
-                Text(detail, style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.End)
+                Spacer(Modifier.weight(1f))
+                Text(
+                    detail,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.End,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
             if (trailing != null) trailing()
             else if (onClick != null) {
@@ -511,7 +542,7 @@ class MainActivity : ComponentActivity() {
                 val videoRatio = state.width.toFloat() / state.height.coerceAtLeast(1)
                 val frameRatio = state.dashWidth.toFloat() / state.dashHeight.coerceAtLeast(1)
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val frameWidth = androidx.compose.ui.unit.min(maxWidth, 440.dp * frameRatio)
+                val frameWidth = androidx.compose.ui.unit.min(maxWidth, 360.dp * frameRatio)
                 Box(
                     Modifier.width(frameWidth).aspectRatio(frameRatio).align(Alignment.Center)
                         .clip(RoundedCornerShape(16.dp)).background(UiColor(0xFF0B0D12)),
@@ -524,6 +555,24 @@ class MainActivity : ComponentActivity() {
                             else Modifier.fillMaxHeight().aspectRatio(videoRatio),
                             factory = { PreviewView(it, service) },
                         )
+                        Text(
+                            "仪表画布 ${state.dashWidth}×${state.dashHeight}",
+                            modifier = Modifier.align(Alignment.TopStart).padding(start = 12.dp, top = 10.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = UiColor.White.copy(alpha = 0.35f),
+                        )
+                        Surface(
+                            modifier = Modifier.align(Alignment.TopEnd).padding(10.dp),
+                            shape = CircleShape,
+                            color = UiColor.Black.copy(alpha = 0.45f),
+                        ) {
+                            Text(
+                                if (state.outputRunning) "投送中" else "未投送",
+                                Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = UiColor.White.copy(alpha = 0.92f),
+                            )
+                        }
                         TextButton(onClick = fullscreen, modifier = Modifier.align(Alignment.BottomEnd)) {
                             Text("全屏", color = UiColor.White.copy(alpha = 0.9f))
                         }
@@ -559,8 +608,9 @@ class MainActivity : ComponentActivity() {
             Item("仪表", if (state.connected) "已连接" else if (state.connecting) "连接中…" else "未连接") { openInstrument() }
             if (state.connected) {
                 Separator()
-                Item(if (state.outputRunning) "停止投送" else "投送到仪表",
-                    if (state.outputRunning) state.output.substringBefore('\n') else null,
+                Item(
+                    if (state.outputRunning) "停止投送" else "投送到仪表",
+                    if (state.outputRunning) "进行中" else null,
                     enabled = state.carLifeRunning || state.outputRunning,
                 ) {
                     if (state.outputRunning) service.pauseOutput() else service.startOutput(false)
@@ -615,6 +665,15 @@ class MainActivity : ComponentActivity() {
                 Separator()
                 Item("停止投屏", null) { service.pauseOutput() }
             }
+            if (state.output != "投屏未开始") {
+                Separator()
+                Text(
+                    state.output,
+                    Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
 
         Text(
@@ -632,7 +691,9 @@ class MainActivity : ComponentActivity() {
         state: ProjectionState,
         idle: Boolean,
         automatic: Boolean,
+        accelerated: Boolean,
         onAutomatic: (Boolean) -> Unit,
+        onAccelerated: (Boolean) -> Unit,
         service: ProjectionService?,
         onLogs: () -> Unit,
         onAbout: () -> Unit,
@@ -667,6 +728,12 @@ class MainActivity : ComponentActivity() {
         Section("更新")
         Card {
             Item("自动检查更新", trailing = { Switch(automatic, onCheckedChange = onAutomatic) })
+            Separator()
+            Item(
+                "GitHub 加速",
+                if (accelerated) "已开启" else "直连",
+                trailing = { Switch(accelerated, onCheckedChange = onAccelerated) },
+            )
             Separator()
             Item(if (checking) "正在检查…" else "检查更新", enabled = !checking) { onCheck() }
         }

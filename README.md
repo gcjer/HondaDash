@@ -96,6 +96,10 @@ git tag v0.1.0 && git push origin main --tags
 App 内的「检查更新」会读 `releases/download/v<versionName>/update.json`，校验 APK 名称、大小与 sha256 后
 **在 App 内下载并拉起系统安装器覆盖安装**（首次需要在系统里允许 HondaDash 安装未知应用）。
 
+国内访问 GitHub 慢的话，设置里有 **「GitHub 加速」**（默认开启）：自动用 `ghfast.top` / `gh-proxy.com`
+等公共前缀中转，直连兜底，并记住上次可用的线路。安全性由两道校验保证：**sha256 必须与清单一致**，
+且**安装前比对 APK 的包名与签名证书必须与本机已安装版本相同** —— 加速代理即使作恶也只能让下载失败。
+
 ## 目录结构
 
 ```

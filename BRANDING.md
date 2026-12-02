@@ -75,10 +75,14 @@ keytool -genkeypair -v -keystore keystore/my-release.jks -alias mykey \
 
 改包名会同时清空这些都数据（见第 1 节）。
 
-## 7. 自更新
+## 7. 自更新与加速
 
 `AndroidUpdates.kt` 只读 `Brand.API` / `Brand.REPO`。默认**不自动检查**（`MainActivity` 里
 `getBoolean("enabled", false)`），用户可在「设置 → 自动检查更新」打开。
+
+下载走 `GithubFetch`：加速前缀列表写在 `GithubFetch.MIRRORS`（改这里即可增删线路），
+开关存在 SharedPreferences `github_fetch`。安装前 `UpdateInstaller.signedByUs()` 会比对
+「包名 + 签名证书」，换签名后旧版本无法被覆盖安装，这是预期行为。
 
 清单校验很严：`tag` 必须等于 `v<versionName>`，附件里必须有 `update.json` 和 `apkName` 指定的 APK，
 APK 的 `browser_download_url` 与 `size`（以及可选的 `sha256` digest）必须和清单一致，否则视为无效更新。
