@@ -779,6 +779,24 @@ class MainActivity : ComponentActivity() {
                 "源 ${state.width}×${state.height} → 输出 ${state.dashWidth}×${state.dashHeight}",
                 enabled = false,
             ) { }
+            if (state.carLifeRunning && (state.width != state.dashWidth || state.height != state.dashHeight)) {
+                Separator()
+                Item(
+                    "画面源比例不一致",
+                    "点此复制 ${state.dashWidth}×${state.dashHeight}",
+                    onClick = {
+                        val text = "${state.dashWidth}×${state.dashHeight}"
+                        val clipboard = getSystemService(android.content.ClipboardManager::class.java)
+                        clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("分辨率", text))
+                        android.widget.Toast.makeText(
+                            this@MainActivity,
+                            "已复制 $text；请到 Car+ → 智慧车载 → 自定义分辨率 填同一个值（百度 CarLife 不支持自定义）",
+                            android.widget.Toast.LENGTH_LONG,
+                        ).show()
+                        service.record("画面源 ${state.width}×${state.height} ≠ 车机 ${text}：已复制，请在 Car+ 智慧车载里设为同一个值")
+                    },
+                )
+            }
             Separator()
             Item("投送画面", if (state.outputRunning && !state.testPattern) "进行中" else null,
                 enabled = state.connected && state.carLifeRunning && !state.outputRunning) { service.startOutput(false) }

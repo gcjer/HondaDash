@@ -527,8 +527,9 @@ class ProjectionService : Service() {
             dispatch { mutableState.update { it.copy(carLifeCanvasResult = result) } }
             val dash = LearnedSizes.lookup(this@ProjectionService)
             val mismatch = dash != null && (width != dash.width || height != dash.height)
-            onState("CarLife 已协商 " + width + "×" + height + " · " + fps + " FPS，等待画面"
-                + if (mismatch) "（与仪表 " + dash.width + "×" + dash.height + " 不同，输出端会缩放）" else "")
+            onState("画面源已协商 " + width + "×" + height + " · " + fps + " FPS，等待画面"
+                + if (mismatch) "（与车机 " + dash.width + "×" + dash.height + " 不一致：去 Car+ → 智慧车载 → 自定义分辨率 填 "
+                    + dash.width + "×" + dash.height + "，即可满屏无黑边）" else "")
         }
 
         @Synchronized
