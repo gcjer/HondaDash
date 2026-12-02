@@ -33,8 +33,12 @@ internal object SenderRouter {
         val preferred = ALL.firstOrNull { sender ->
             sender.brandKeys.any { identity.contains(it) }
         }
-        val middle = ALL.filter { it != preferred && it.id != CarLifeSender.id }
-        return listOfNotNull(preferred) + middle + CarLifeSender
+        // 品牌首选 > 其它能用的 > 百度 CarLife（能用的排前面）> 用不了的旧版本
+        return ALL.sortedWith(
+            compareByDescending<Sender> { it == preferred && it.canLaunch(context) }
+                .thenByDescending { it.canLaunch(context) }
+                .thenByDescending { it.id != CarLifeSender.id },
+        )
     }
 
     /** 已安装的车联 App，顺序即优先级。2 秒缓存：避免 Compose 重组时反复查 PackageManager。 */
@@ -52,8 +56,9 @@ internal object SenderRouter {
         cachedInstalled = null
     }
 
-    /** 自动挑选：第一个已安装的。 */
-    fun detect(context: Context): Sender? = installed(context).firstOrNull()
+    /** 自动挑选：第一个已安装且当前版本能拉起车联页的。 */
+    fun detect(context: Context): Sender? =
+        installed(context).firstOrNull { it.canLaunch(context) } ?: installed(context).firstOrNull()
 
     /**
      * 用户手选的来源。

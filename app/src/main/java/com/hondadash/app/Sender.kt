@@ -29,6 +29,13 @@ internal interface Sender {
 
     fun isInstalled(context: Context): Boolean
 
+    /**
+     * 这个版本能不能真的把「无线连接」相关页拉起来。
+     * 默认等于已安装；小米 CarWith 1.0.18 这类没有 CarLife 页/启动入口的版本会被判为不可用，
+     * 自动选择时排到百度 CarLife+ 之后。
+     */
+    fun canLaunch(context: Context): Boolean = isInstalled(context)
+
     /** @return 是否真的拉起了一个界面。 */
     fun launch(context: Context, size: Pair<Int, Int>?, log: (String) -> Unit): Boolean
 }
@@ -75,6 +82,26 @@ internal object Launch {
             if (component(context, pkg, info.activityInfo.name, size, log)) return true
         }
         return false
+    }
+
+    fun launcherIntent(context: Context, pkg: String): Intent? =
+        runCatching { context.packageManager.getLaunchIntentForPackage(pkg) }.getOrNull()
+
+    fun launcherActivities(context: Context, pkg: String): List<ActivityInfo> = runCatching {
+        context.packageManager.queryIntentActivities(
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg), 0,
+        ).map { it.activityInfo }
+    }.getOrDefault(emptyList())
+
+    /** 指定包是否声明了其中某个 Activity（不需要能启动，只用来判断版本）。 */
+    fun hasAnyActivity(context: Context, pkg: String, names: List<String>): Boolean {
+        if (names.isEmpty()) return false
+        val declared = runCatching {
+            context.packageManager.getPackageInfo(pkg, PackageManager.GET_ACTIVITIES).activities.orEmpty()
+                .map { it.name }
+                .toSet()
+        }.getOrDefault(emptySet())
+        return names.any { it in declared }
     }
 
     /** 没有已知入口时，按 Activity 名字打分挑一个最像「无线连接」的。 */
@@ -159,6 +186,16 @@ internal object CarWithSender : Sender {
     )
 
     override fun isInstalled(context: Context) = packages.any { Launch.installed(context, it) }
+
+    override fun canLaunch(context: Context): Boolean {
+        if (!isInstalled(context)) return false
+        val pkg = packages.firstOrNull { Launch.installed(context, it) } ?: return false
+        // 新版本有 CarLife*Activity；或至少有 App 启动入口；两者都没有就是 1.0.18 这类旧版本。
+        val carLifeEntries = entries.filter { it.contains("carlife", ignoreCase = true) }
+        return Launch.hasAnyActivity(context, pkg, carLifeEntries) ||
+            Launch.launcherIntent(context, pkg) != null ||
+            Launch.launcherActivities(context, pkg).isNotEmpty()
+    }
 
     override fun launch(context: Context, size: Pair<Int, Int>?, log: (String) -> Unit): Boolean {
         val installed = packages.filter { Launch.installed(context, it) }
@@ -287,6 +324,9 @@ internal object CarLifeSender : Sender {
             log("[SENDER] 百度 CarLife 未安装")
             return false
         }
+        // 参考实现的顺序：先走 App 启动入口（通常会闪一下、启动 CarLife 内核后自己返回），
+        // 不行再点名 CarlifeActivity，最后按 Activity 名打分。
+        if (Launch.app(context, pkg, size, log)) return true
         if (Launch.component(context, pkg, "com.baidu.carlife.CarlifeActivity", size, log)) return true
         return Launch.best(context, pkg, size, log)
     }
