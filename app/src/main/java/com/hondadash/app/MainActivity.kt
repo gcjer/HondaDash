@@ -1304,6 +1304,25 @@ class MainActivity : ComponentActivity() {
                 enabled = idle,
             ) { onScan() }
             Separator()
+            var engineMenu by remember { mutableStateOf(false) }
+            Box {
+                Item(
+                    "CarLife 引擎",
+                    if (state.carLifeEngine == "carone") "CarOne（实验）" else "兼容（默认）",
+                    enabled = idle,
+                ) { engineMenu = true }
+                DropdownMenu(engineMenu, { engineMenu = false }) {
+                    DropdownMenuItem(text = { Text("兼容（默认）") }, onClick = {
+                        service?.selectCarLifeEngine("legacy")
+                        engineMenu = false
+                    })
+                    DropdownMenuItem(text = { Text("CarOne（实验）") }, onClick = {
+                        service?.selectCarLifeEngine("carone")
+                        engineMenu = false
+                    })
+                }
+            }
+            Separator()
             Item("选择车联页面…", "自动打开不对时逐个试") { onPickActivity() }
             Item("诊断车联", "看端口 7/7 与监听者") { onDiagnose() }
             Separator()

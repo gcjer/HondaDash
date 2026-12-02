@@ -13,6 +13,11 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
 import android.view.Surface
+import com.hondadash.app.carlife.AvcStream
+import com.hondadash.app.carlife.CarlifeChannel
+import com.hondadash.app.carlife.CarlifeFrame
+import com.hondadash.app.carlife.CarlifePlusLink
+import com.hondadash.app.carlife.CarlifeTouch
 import com.hondadash.app.vendor.carlife.CarLifeLink
 import com.hondadash.app.vendor.media.H264Decoder
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -44,6 +49,8 @@ internal data class ProjectionState(
     val carLifeCanvasResult: String = "",
     /** 仪表 IP：空 = 自动（当前 Wi-Fi 网关）。 */
     val dashIp: String = "",
+    /** CarLife 引擎：legacy = 现有 CarLifeLink；carone = 实验性 CarOne 七通道实现。 */
+    val carLifeEngine: String = "legacy",
 
     val logs: List<String> = emptyList(),
 )
@@ -66,7 +73,7 @@ class ProjectionService : Service() {
     private val preview = VideoPreview()
     private var previewSurface: Surface? = null
     private var route: Route? = null
-    private var source: CarLifeSession? = null
+    private var source: CarLifeEngine? = null
     private var output: InstrumentOutput? = null
     private var foreground = false
     private var wifiLock: android.net.wifi.WifiManager.WifiLock? = null
@@ -89,6 +96,7 @@ class ProjectionService : Service() {
                 learned = learnedLabel(),
                 carlifeCanvas = settings.getString("carlife_canvas", "AUTO") ?: "AUTO",
                 dashIp = settings.getString("dash_ip", "") ?: "",
+                carLifeEngine = settings.getString("carlife_engine", "legacy") ?: "legacy",
                 scale = when (settings.getString("scale", StreamProfile.Scale.FIT.name)) {
                     StreamProfile.Scale.CROP.name -> StreamProfile.Scale.CROP
                     StreamProfile.Scale.CROP_LEFT.name -> StreamProfile.Scale.CROP_LEFT
@@ -367,6 +375,15 @@ class ProjectionService : Service() {
             .ifBlank { "未检测到" })
     }
 
+    /** 切换 CarLife 引擎（需要先停止会话）。 */
+    internal fun selectCarLifeEngine(value: String) {
+        if (source != null || output != null) return
+        if (value != "legacy" && value != "carone") return
+        mutableState.update { it.copy(carLifeEngine = value) }
+        settings.edit().putString("carlife_engine", value).apply()
+        record("CarLife 引擎：" + if (value == "carone") "CarOne（实验）" else "兼容（默认）")
+    }
+
     internal fun selectFps(fps: Int) {
         if (source != null || output != null || fps !in listOf(20, 25, 30)) return
         mutableState.update { it.copy(fps = fps) }
@@ -407,7 +424,11 @@ class ProjectionService : Service() {
         }
         record("向画面源发送端申请画布 ${canvasWidth}×${canvasHeight}"
             + "（OPPO Car+ 可在「智慧车载 → 自定义分辨率」填同一个数；CarWith/荣耀/vivo/CarLife 多为预设或跟随手机）")
-        val session = CarLifeSession(canvasWidth, canvasHeight, canvasWidth, canvasHeight, state.value.fps)
+        val session: CarLifeEngine = if (state.value.carLifeEngine == "carone") {
+            CarOneSession(canvasWidth, canvasHeight, canvasWidth, canvasHeight, state.value.fps)
+        } else {
+            CarLifeSession(canvasWidth, canvasHeight, canvasWidth, canvasHeight, state.value.fps)
+        }
         source = session
         autoOutput = withInstrument
         session.attach(previewSurface)
@@ -417,12 +438,12 @@ class ProjectionService : Service() {
             // 这里不再自己轮询：CarLifeLink.connect 会重试 7 个端口，给用户留足手动打开车联的时间。
             record("[SENDER] 等待 " + (CarLifeSource.primary(this)?.title ?: "车联 App")
                 + " 监听（最多 3 分钟，可手动打开）· 当前 " + CarLifeProbe.describe())
-            session.link.connect(180_000)
+            session.start()
         }
         if (autoOutput) prepareInstrument()
         main.postDelayed({
             if (source === session && !session.hasPicture) {
-                receiver.execute { session.link.requestKeyframe() }
+                receiver.execute { session.requestKeyframe() }
             }
         }, 50_000)
         main.postDelayed({
@@ -446,7 +467,7 @@ class ProjectionService : Service() {
         source?.let { finishSource(it, "CarLife 已停止") }
     }
 
-    private fun finishSource(session: CarLifeSession, message: String) {
+    private fun finishSource(session: CarLifeEngine, message: String) {
         if (source !== session) return
         source = null
         autoOutput = false
@@ -583,10 +604,10 @@ class ProjectionService : Service() {
 
     internal fun touch(action: Int, x: Float, y: Float): Boolean {
         val session = source ?: return false
-        val width = session.link.canvasWidth
-        val height = session.link.canvasHeight
+        val width = session.canvasWidth
+        val height = session.canvasHeight
         if (!session.hasPicture || width <= 0 || height <= 0) return false
-        return session.link.touch(action, (x * width).toInt(), (y * height).toInt())
+        return session.touch(action, (x * width).toInt(), (y * height).toInt())
     }
 
     internal fun record(message: String) {
@@ -668,13 +689,27 @@ class ProjectionService : Service() {
 
     // ------------------------------------------------------------ 本机 CarLife 会话
 
+    /** 两种 CarLife 引擎（兼容/实验）共用的会话接口。 */
+    private interface CarLifeEngine {
+        val hasPicture: Boolean
+        val canvasWidth: Int
+        val canvasHeight: Int
+        fun start()
+        fun attach(surface: Surface?)
+        fun requestFrame()
+        fun requestKeyframe()
+        fun enableInstrument(enabled: Boolean)
+        fun touch(action: Int, x: Int, y: Int): Boolean
+        fun close()
+    }
+
     private inner class CarLifeSession(
         private val requestedWidth: Int,
         private val requestedHeight: Int,
         canvasWidth: Int,
         canvasHeight: Int,
         fps: Int,
-    ) : CarLifeLink.Callback, H264Decoder.Listener {
+    ) : CarLifeLink.Callback, H264Decoder.Listener, CarLifeEngine {
         val link = CarLifeLink(this, canvasWidth, canvasHeight, fps)
         private val surfaceDecoder = SurfaceAvcDecoder(main)
         private var instrumentDecoder: H264Decoder? = null
@@ -690,8 +725,21 @@ class ProjectionService : Service() {
         private var lastPts = 0L
         private var lastReport = 0L
         private var closed = false
-        @Volatile var hasPicture = false
+        @Volatile override var hasPicture = false
             private set
+
+        override val canvasWidth: Int get() = link.canvasWidth
+        override val canvasHeight: Int get() = link.canvasHeight
+
+        override fun start() {
+            link.connect(180_000)
+        }
+
+        override fun requestKeyframe() {
+            if (!link.isClosed) link.requestKeyframe()
+        }
+
+        override fun touch(action: Int, x: Int, y: Int): Boolean = link.touch(action, x, y)
 
         override fun onState(message: String) = dispatch {
             mutableState.update { it.copy(source = message) }
@@ -755,16 +803,16 @@ class ProjectionService : Service() {
         override fun onFrameRendered(totalFrames: Long, luminance: Int) = Unit
 
         @Synchronized
-        fun attach(surface: Surface?) {
+        override fun attach(surface: Surface?) {
             if (!closed) surfaceDecoder.attach(surface)
         }
 
-        fun requestFrame() {
-            if (!link.isClosed) link.requestKeyframe()
+        override fun requestFrame() {
+            requestKeyframe()
         }
 
         @Synchronized
-        fun enableInstrument(enabled: Boolean) {
+        override fun enableInstrument(enabled: Boolean) {
             instrumentDecoder?.release()
             instrumentDecoder = if (enabled) H264Decoder(this) else null
             instrumentWaitingForKey = enabled
@@ -819,9 +867,219 @@ class ProjectionService : Service() {
         }
 
         @Synchronized
-        fun close() {
+        override fun close() {
             closed = true
             link.stop()
+            surfaceDecoder.closeCodec()
+            instrumentDecoder?.release()
+            instrumentDecoder = null
+            preview.clear()
+        }
+    }
+
+    /**
+     * CarOne（GPL-3.0）移植的 CarLife 七通道车机端。
+     *
+     * 与 [CarLifeSession] 并列，用 `carlife_engine=carone` 启用；默认仍走现有 CarLifeLink，
+     * 方便同一台手机对比两套实现。视频经 [AvcStream] 拼帧后复用同一套预览/仪表解码。
+     */
+    private inner class CarOneSession(
+        private val requestedWidth: Int,
+        private val requestedHeight: Int,
+        private val requestedCanvasWidth: Int,
+        private val requestedCanvasHeight: Int,
+        private val fps: Int,
+    ) : CarlifePlusLink.Listener, H264Decoder.Listener, CarLifeEngine {
+        private val link = CarlifePlusLink()
+        private val frames = AvcStream { annexB, ts, _ -> onAccessUnit(annexB, ts) }
+        private val surfaceDecoder = SurfaceAvcDecoder(main)
+        private var instrumentDecoder: H264Decoder? = null
+        private var instrumentWaitingForKey = false
+        private var sps: ByteArray? = null
+        private var pps: ByteArray? = null
+        private var received = 0L
+        private var lastReceived = 0L
+        private var lastRendered = 0L
+        private var lastRequested = 0L
+        private var width = requestedCanvasWidth
+        private var height = requestedCanvasHeight
+        private var lastPts = 0L
+        private var lastReport = 0L
+        private var closed = false
+        private var lastState = ""
+        @Volatile override var hasPicture = false
+            private set
+
+        init {
+            link.setTarget("127.0.0.1", 3000)
+            link.setPeerMode(true)
+            link.setCarScreen(requestedCanvasWidth, requestedCanvasHeight)
+            link.setFirstFrame(CarlifePlusLink.FirstFrame.HANDSHAKE)
+            link.setListener(this)
+        }
+
+        override val canvasWidth: Int get() = if (width > 0) width else requestedCanvasWidth
+        override val canvasHeight: Int get() = if (height > 0) height else requestedCanvasHeight
+
+        override fun start() {
+            link.start()
+        }
+
+        override fun onFrame(frame: CarlifeFrame) {
+            if (frame.channel == CarlifeChannel.VIDEO && frame.messageId == CarlifeChannel.MSG_VIDEO_CHUNK) {
+                try {
+                    frames.feed(frame.body, frame.timestamp)
+                } catch (_: Exception) {
+                    // 拼帧失败只丢这一块，下一块继续。
+                }
+            }
+        }
+
+        override fun onState(text: String, connected: Int, total: Int) {
+            val message = "$text（$connected/$total）"
+            if (message == lastState) return
+            lastState = message
+            dispatch {
+                mutableState.update { it.copy(source = message) }
+                record("[CarOne] $text")
+            }
+        }
+
+        override fun onPeerSize(w: Int, h: Int) {
+            if (w !in 16..3840 || h !in 16..2160) return
+            width = w
+            height = h
+            dispatch { mutableState.update { it.copy(width = w, height = h) } }
+            if (h > 0) settings.edit().putFloat("carlife_aspect", w.toFloat() / h).apply()
+        }
+
+        override fun onPeerProfile(w: Int, h: Int) {
+            // 对端自有编码档位；回包尺寸由 CarOne 的 EncodeSize 决定，这里只用于日志。
+        }
+
+        override fun onRoundEnd(round: Int, why: String) = dispatch {
+            record("[CarOne] 第 $round 轮结束：$why")
+        }
+
+        override fun onNeedCarPlus(round: Int, attempt: Int) = dispatch {
+            record("[CarOne] 车联端口未监听（第 $attempt 次）：请打开车联 App 并进入无线连接")
+        }
+
+        private fun onAccessUnit(annexB: ByteArray, ts: Long) {
+            if (closed) return
+            try {
+                val bytes = Avc.annexB(annexB)
+                lastPts = maxOf(lastPts + 1, SystemClock.elapsedRealtimeNanos() / 1000)
+                received++
+                val key = Avc.hasNal(bytes, 5)
+                sps = Avc.parameterSet(bytes, 7) ?: sps
+                pps = Avc.parameterSet(bytes, 8) ?: pps
+                if (key && sps != null && pps != null && !hasPicture) {
+                    hasPicture = true
+                    dispatch { record("CarOne 已接收首个完整关键帧") }
+                }
+                surfaceDecoder.feed(bytes, key, sps, pps, lastPts, width, height)
+                feedInstrument(bytes, key)
+                report()
+            } catch (error: Exception) {
+                dispatch { finishSource(this, "CarOne 视频格式异常 · " + error.message) }
+            }
+        }
+
+        override fun onDecoderReady(width: Int, height: Int) = Unit
+
+        override fun onDecoderError(message: String) = dispatch {
+            stopOutput("仪表转码失败 · " + message)
+            record(message)
+        }
+
+        override fun onBitmap(bitmap: Bitmap) = preview.update(bitmap)
+        override fun onFrameRendered(totalFrames: Long, luminance: Int) = Unit
+
+        @Synchronized
+        override fun attach(surface: Surface?) {
+            if (!closed) surfaceDecoder.attach(surface)
+        }
+
+        override fun requestFrame() {
+            requestKeyframe()
+        }
+
+        override fun requestKeyframe() {
+            if (link.isRunning()) link.resendEncoderSize()
+        }
+
+        @Synchronized
+        override fun enableInstrument(enabled: Boolean) {
+            instrumentDecoder?.release()
+            instrumentDecoder = if (enabled) H264Decoder(this) else null
+            instrumentWaitingForKey = enabled
+            preview.clear()
+            if (enabled) receiver.execute { requestFrame() }
+        }
+
+        private fun feedInstrument(bytes: ByteArray, key: Boolean) {
+            val decoder = instrumentDecoder ?: return
+            var frame = bytes
+            if (instrumentWaitingForKey) {
+                if (!key) return
+                val serial = sps ?: return
+                val picture = pps ?: return
+                frame = Avc.join(Avc.join(serial, picture), bytes)
+                instrumentWaitingForKey = false
+            }
+            decoder.feed(frame, 0, frame.size, lastPts, width, height)
+        }
+
+        private fun report() {
+            val now = SystemClock.elapsedRealtime()
+            if (lastReport == 0L) {
+                lastReport = now
+                return
+            }
+            val duration = now - lastReport
+            if (duration < 1000) return
+            val rendered = surfaceDecoder.framesRendered
+            val actualWidth = surfaceDecoder.width.takeIf { it > 0 } ?: width
+            val actualHeight = surfaceDecoder.height.takeIf { it > 0 } ?: height
+            val description = String.format(
+                java.util.Locale.ROOT,
+                "源画面 %d×%d · 接收 %.1f / 预览 %.1f FPS",
+                actualWidth, actualHeight,
+                (received - lastReceived) * 1000.0 / duration,
+                (rendered - lastRendered) * 1000.0 / duration,
+            )
+            lastReport = now
+            lastReceived = received
+            lastRendered = rendered
+            android.util.Log.i(Brand.LOG_TAG + "Preview", "[CarOne] " + description)
+            dispatch { mutableState.update { it.copy(source = description, width = actualWidth, height = actualHeight) } }
+            if (surfaceDecoder.needsKeyFrame && now - lastRequested >= 3000) {
+                lastRequested = now
+                receiver.execute { requestFrame() }
+            }
+        }
+
+        private fun dispatch(block: () -> Unit) {
+            main.post { if (source === this) block() }
+        }
+
+        @Synchronized
+        override fun touch(action: Int, x: Int, y: Int): Boolean {
+            if (closed || !link.isRunning()) return false
+            val messageId = when (action) {
+                android.view.MotionEvent.ACTION_DOWN -> CarlifeTouch.MSG_DOWN
+                android.view.MotionEvent.ACTION_UP -> CarlifeTouch.MSG_UP
+                else -> CarlifeTouch.MSG_MOVE
+            }
+            return link.sendTouch(messageId, CarlifeTouch.body(x.coerceAtLeast(0), y.coerceAtLeast(0)))
+        }
+
+        @Synchronized
+        override fun close() {
+            closed = true
+            link.stop()
+            frames.reset()
             surfaceDecoder.closeCodec()
             instrumentDecoder?.release()
             instrumentDecoder = null
