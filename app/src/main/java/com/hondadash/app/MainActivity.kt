@@ -166,9 +166,10 @@ class MainActivity : ComponentActivity() {
             probing = true
             lifecycleScope.launch {
                 val open = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { CarLifeProbe.open() }
-                ports = "${open.size}/${CarLifeProbe.PORTS.size}"
-                service?.record("CarLife 端口：" + CarLifeProbe.describe(open))
-                if (open.isEmpty()) service?.record("7 个端口都没在监听：先在 Car+ 里进到 CarLife 界面再探")
+                val owner = CarLifeProbe.ownerLabel(this@MainActivity)
+                ports = "${open.size}/${CarLifeProbe.PORTS.size} · " + if (open.isEmpty()) "无监听" else owner
+                service?.record("CarLife 端口：" + CarLifeProbe.describe(open) + " · 监听者=" + owner)
+                if (open.isEmpty()) service?.record("7 个端口都没在监听：先在车联 App 里进到 CarLife 界面再探")
                 probing = false
             }
         }
@@ -834,9 +835,11 @@ class MainActivity : ComponentActivity() {
             Separator()
             var carLifeMenu by remember { mutableStateOf(false) }
             Box {
+                val chosen = if (state.carlifeCanvas == "AUTO") "自动（车机分辨率）" else state.carlifeCanvas
                 Item(
                     "CarLife 分辨率",
-                    if (state.carlifeCanvas == "AUTO") "自动（车机分辨率）" else state.carlifeCanvas,
+                    if (state.carLifeCanvasResult.isBlank()) chosen
+                    else state.carLifeCanvasResult + " · 设 " + chosen,
                     enabled = !state.carLifeRunning,
                 ) { carLifeMenu = true }
                 DropdownMenu(carLifeMenu, { carLifeMenu = false }) {

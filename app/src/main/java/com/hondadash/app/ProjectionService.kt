@@ -40,6 +40,8 @@ internal data class ProjectionState(
     val scale: StreamProfile.Scale = StreamProfile.Scale.FIT,
     /** 向 CarLife 申请的分辨率：AUTO = 车机分辨率，其它为固定值。 */
     val carlifeCanvas: String = "AUTO",
+    /** 最近一次协商结果，例如「768×432（请求 480×640 被忽略）」。 */
+    val carLifeCanvasResult: String = "",
 
     val logs: List<String> = emptyList(),
 )
@@ -228,7 +230,7 @@ class ProjectionService : Service() {
         appendLine("仪表路由: " + (active?.let { it.iface() + " " + it.local().hostAddress + " → " + it.remote().hostAddress } ?: "未连接")
             + " · " + current.connection)
         appendLine("投屏: " + current.output + " · 运行=" + current.outputRunning + " · 测试图=" + current.testPattern)
-        appendLine("CarLife 端口: " + CarLifeProbe.describe())
+        appendLine("CarLife 端口: " + CarLifeProbe.describe() + " · 监听者=" + CarLifeProbe.ownerLabel(this@ProjectionService))
         appendLine(CarLinkEcosystem.report(this@ProjectionService).prependIndent(""))
         appendLine("CarLife 组件: " + CarLifeSource.installed(this@ProjectionService).joinToString("、") { it.title + "(" + it.packageName + ")" }
             .ifBlank { "未检测到" })
@@ -261,7 +263,7 @@ class ProjectionService : Service() {
             canvasHeight = (learned?.height ?: HondaProfile.profile.height()) and 1.inv()
         }
         record("向 CarLife 申请画布 ${canvasWidth}×${canvasHeight}（Car+ 智慧车载里的自定义分辨率应填同一个值）")
-        val session = CarLifeSession(canvasWidth, canvasHeight, state.value.fps)
+        val session = CarLifeSession(canvasWidth, canvasHeight, canvasWidth, canvasHeight, state.value.fps)
         source = session
         autoOutput = withInstrument
         session.attach(previewSurface)
@@ -454,7 +456,13 @@ class ProjectionService : Service() {
 
     // ------------------------------------------------------------ 本机 CarLife 会话
 
-    private inner class CarLifeSession(canvasWidth: Int, canvasHeight: Int, fps: Int) : CarLifeLink.Callback, H264Decoder.Listener {
+    private inner class CarLifeSession(
+        private val requestedWidth: Int,
+        private val requestedHeight: Int,
+        canvasWidth: Int,
+        canvasHeight: Int,
+        fps: Int,
+    ) : CarLifeLink.Callback, H264Decoder.Listener {
         val link = CarLifeLink(this, canvasWidth, canvasHeight, fps)
         private val surfaceDecoder = SurfaceAvcDecoder(main)
         private var instrumentDecoder: H264Decoder? = null
@@ -488,6 +496,13 @@ class ProjectionService : Service() {
             this.height = height
             dispatch { mutableState.update { it.copy(width = width, height = height) } }
             if (height > 0) settings.edit().putFloat("carlife_aspect", width.toFloat() / height).apply()
+            val accepted = width == requestedWidth && height == requestedHeight
+            val result = if (accepted) {
+                "已接受 " + width + "×" + height
+            } else {
+                width.toString() + "×" + height + "（请求 " + requestedWidth + "×" + requestedHeight + " 被忽略）"
+            }
+            dispatch { mutableState.update { it.copy(carLifeCanvasResult = result) } }
             val dash = LearnedSizes.lookup(this@ProjectionService)
             val mismatch = dash != null && (width != dash.width || height != dash.height)
             onState("CarLife 已协商 " + width + "×" + height + " · " + fps + " FPS，等待画面"

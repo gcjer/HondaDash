@@ -28,6 +28,40 @@ internal object CarLifeProbe {
         }
     }
 
+    /**
+     * 谁在监听这些端口（读 `/proc/net/tcp` 的 uid 再映射包名，不需要 root）。
+     *
+     * <p>用来区分「端口是 Car+ 内置的 CarLife 模块（com.baidu.carlife.oppo）」还是
+     * 「百度 CarLife 独立版（com.baidu.carlife）」——切换来源时如果 Car+ 还在跑，
+     * 端口往往仍是 Car+ 那个模块的，我们的请求自然被它的画布策略覆盖。
+     */
+    fun owners(context: Context): Map<Int, String> {
+        val wanted = PORTS.toSet()
+        val result = LinkedHashMap<Int, String>()
+        for (path in listOf("/proc/net/tcp", "/proc/net/tcp6")) {
+            runCatching {
+                java.io.File(path).forEachLine { line ->
+                    val parts = line.trim().split(Regex("\\s+"))
+                    if (parts.size < 8 || parts[3] != "0A") return@forEachLine
+                    val local = parts[1]
+                    val port = local.substringAfterLast(':').toIntOrNull(16) ?: return@forEachLine
+                    if (port !in wanted) return@forEachLine
+                    val uid = parts[7].toIntOrNull() ?: return@forEachLine
+                    val owner = runCatching {
+                        context.packageManager.getPackagesForUid(uid)?.firstOrNull()
+                    }.getOrNull() ?: "uid=$uid"
+                    result.putIfAbsent(port, owner)
+                }
+            }
+        }
+        return result
+    }
+
+    fun ownerLabel(context: Context): String {
+        val owners = owners(context).values.distinct()
+        return if (owners.isEmpty()) "监听者未知" else owners.joinToString("、")
+    }
+
     fun describe(open: List<Int> = open()): String {
         val detail = PORTS.joinToString(" ") { if (it in open) "$it✓" else "$it✗" }
         return "${open.size}/${PORTS.size} · $detail"
