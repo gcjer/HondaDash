@@ -706,6 +706,29 @@ class MainActivity : ComponentActivity() {
         }
 
         Card {
+            Item(
+                "车机分辨率",
+                "${state.dashWidth}×${state.dashHeight}",
+                enabled = !state.outputRunning,
+            ) {
+                val text = "${state.dashWidth}×${state.dashHeight}"
+                val clipboard = getSystemService(android.content.ClipboardManager::class.java)
+                clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("分辨率", text))
+                android.widget.Toast.makeText(
+                    this@MainActivity,
+                    "已复制 $text，填到 Car+ → 智慧车载 → 自定义分辨率",
+                    android.widget.Toast.LENGTH_LONG,
+                ).show()
+                service.record("车机分辨率 $text 已复制；请在 Car+ → 智慧车载 → 自定义分辨率 里填同一个值")
+            }
+            Separator()
+            Text(
+                "Car+ 的智慧车载支持自定义分辨率：填成上面这个值，CarLife 就会按车机比例重排 UI，画面不再留黑边或变形。",
+                Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Separator()
             Item("投送 CarLife", if (state.outputRunning && !state.testPattern) "进行中" else null,
                 enabled = state.connected && state.carLifeRunning && !state.outputRunning) { service.startOutput(false) }
             Separator()

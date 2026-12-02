@@ -261,6 +261,7 @@ class ProjectionService : Service() {
         )
         val canvasWidth = canvas.first
         val canvasHeight = canvas.second
+        record("向 CarLife 申请画布 ${canvasWidth}×${canvasHeight}（Car+ 智慧车载里的自定义分辨率应填同一个值）")
         val session = CarLifeSession(canvasWidth, canvasHeight, state.value.fps)
         source = session
         autoOutput = withInstrument

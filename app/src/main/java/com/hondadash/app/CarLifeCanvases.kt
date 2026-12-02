@@ -42,11 +42,13 @@ internal object CarLifeCanvases {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
     }
 
-    /** 优先用实测记住的尺寸，其次用仪表尺寸（若在白名单内），否则兜底 848×480。 */
+    /**
+     * 优先用探测确认被接受的尺寸，其次**直接用仪表上报的分辨率**（Car+ 智慧车载里可以自定义，
+     * 把它设成同一个值，CarLife 就会按这个比例重排 UI），最后才兜底 848×480。
+     */
     fun preferred(context: Context, dashWidth: Int, dashHeight: Int): Pair<Int, Int> {
         saved(context)?.let { return it }
-        val even = (dashWidth and 1.inv()) to (dashHeight and 1.inv())
-        if (CANDIDATES.any { it == even }) return even
+        if (dashWidth >= 240 && dashHeight >= 240) return (dashWidth and 1.inv()) to (dashHeight and 1.inv())
         return FALLBACK
     }
 }
