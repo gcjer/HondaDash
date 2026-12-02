@@ -890,6 +890,8 @@ class MainActivity : ComponentActivity() {
             Separator()
             Item("CarLife 端口", if (probing) "探测中…" else ports, enabled = !probing) { onProbePorts() }
             Separator()
+            Item("协商 CarLife 画布", "试尺寸 × DPI", enabled = service != null) { service?.probeCanvasNegotiation() }
+            Separator()
             Item("车联生态", CarLinkEcosystem.usable(this@MainActivity).joinToString("、") { it.title }.ifBlank { "未检测到" }) {
                 onShow("车联生态", CarLinkEcosystem.report(this@MainActivity), null)
             }

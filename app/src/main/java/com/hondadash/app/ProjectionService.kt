@@ -199,6 +199,21 @@ class ProjectionService : Service() {
     }
 
     /** 清空日志：文件 + 内存列表 + 历史导出文件，全都清掉，然后留一条"已清空"。 */
+    /** 在同一个会话里把「尺寸 × DPI」组合试完，找 CarLife 真正接受的画布。 */
+    internal fun probeCanvasNegotiation() {
+        if (source != null) {
+            record("请先停止 CarLife 会话再探测（会占用 CarLife 的连接）")
+            return
+        }
+        record("开始协商 CarLife 画布（需要车联 App 已在监听，约 30~60 秒）")
+        receiver.execute {
+            val dash = LearnedSizes.lookup(this)?.let { it.width to it.height }
+            runCatching { CanvasNegotiation.probe(this, dash) { line -> record(line) } }
+                .onFailure { record("画布协商失败：" + (it.message ?: it.javaClass.simpleName)) }
+            record("画布协商结束")
+        }
+    }
+
     internal fun clearLogs() {
         Diagnostics.clear(this)
         mutableState.update { it.copy(logs = emptyList()) }

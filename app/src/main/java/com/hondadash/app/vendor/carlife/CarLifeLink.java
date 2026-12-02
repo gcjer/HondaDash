@@ -158,6 +158,13 @@ public final class CarLifeLink {
     private byte[] aesKey;
     private volatile boolean encryptionOn;
 
+    /** 画布探测用：是否在收到 INIT_DONE 后自动开始推流（探测时不要）。 */
+    private volatile boolean autoStartVideo = true;
+
+    /** 重复协商时的回包信箱。 */
+    private final java.util.concurrent.SynchronousQueue<int[]> videoInitReplies =
+            new java.util.concurrent.SynchronousQueue<>();
+
     private volatile int canvasWidth;
     private volatile int canvasHeight;
     private volatile int canvasFps;
@@ -194,6 +201,37 @@ public final class CarLifeLink {
 
     public boolean isClosed() {
         return closed;
+    }
+
+    /** 关闭「收到画布回包就自动推流」，便于反复协商。 */
+    public void setAutoStartVideo(boolean enabled) {
+        autoStartVideo = enabled;
+    }
+
+    /**
+     * 再次请求画布，并等待 MD 的 `VIDEO_INIT_DONE`。
+     *
+     * @param dpi 0 表示不发送第 4 个字段（DPI/密度），非 0 会附加到请求里
+     * @return {宽, 高, 帧率}；超时返回 null
+     */
+    public int[] renegotiate(int width, int height, int fps, int dpi, long timeoutMs) {
+        if (closed || !mdEncryptReady) return null;
+        try {
+            drainVideoInitReplies();
+            Proto.Writer writer = new Proto.Writer().int32(1, width).int32(2, height).int32(3, fps);
+            if (dpi > 0) writer.int32(4, dpi);
+            sendCmd(MSG_VIDEO_INIT, writer.toByteArray());
+            return videoInitReplies.poll(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (Exception e) {
+            d("重新请求画布失败: " + e.getMessage());
+            return null;
+        }
+    }
+
+    private void drainVideoInitReplies() {
+        while (videoInitReplies.poll() != null) {
+            // 丢掉上一轮的残留
+        }
     }
 
     public boolean isVideoStarted() {
@@ -553,8 +591,9 @@ public final class CarLifeLink {
                 canvasFps = f;
                 state("画布 " + w + "x" + h + " @" + f + "fps");
                 d("VIDEO_INIT_DONE " + w + "x" + h + "@" + f);
+                videoInitReplies.offer(new int[]{w, h, f});
                 callback.onVideoInit(w, h, f);
-                if (!videoStarted && mdEncryptReady) {
+                if (autoStartVideo && !videoStarted && mdEncryptReady) {
                     videoStarted = true;
                     sendCmd(MSG_VIDEO_START, new byte[0]);
                     state("已请求开始推流");
