@@ -832,6 +832,30 @@ class MainActivity : ComponentActivity() {
                 }
             }
             Separator()
+            var carLifeMenu by remember { mutableStateOf(false) }
+            Box {
+                Item(
+                    "CarLife 分辨率",
+                    if (state.carlifeCanvas == "AUTO") "自动（车机分辨率）" else state.carlifeCanvas,
+                    enabled = !state.carLifeRunning,
+                ) { carLifeMenu = true }
+                DropdownMenu(carLifeMenu, { carLifeMenu = false }) {
+                    listOf(
+                        "AUTO" to "自动（车机分辨率，如 480×638）",
+                        "480x640" to "480×640（竖屏预设）",
+                        "800x480" to "800×480",
+                        "1024x600" to "1024×600",
+                        "1280x720" to "1280×720",
+                        "848x480" to "848×480",
+                    ).forEach { (value, title) ->
+                        DropdownMenuItem(text = { Text(title) }, onClick = {
+                            service?.selectCarLifeCanvas(value)
+                            carLifeMenu = false
+                        })
+                    }
+                }
+            }
+            Separator()
             var scaleMenu by remember { mutableStateOf(false) }
             Box {
                 Item(

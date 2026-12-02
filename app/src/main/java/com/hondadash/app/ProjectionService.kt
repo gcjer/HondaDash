@@ -38,6 +38,8 @@ internal data class ProjectionState(
     val fps: Int = 20,
     val learned: String = "",
     val scale: StreamProfile.Scale = StreamProfile.Scale.FIT,
+    /** 向 CarLife 申请的分辨率：AUTO = 车机分辨率，其它为固定值。 */
+    val carlifeCanvas: String = "AUTO",
 
     val logs: List<String> = emptyList(),
 )
@@ -77,6 +79,7 @@ class ProjectionService : Service() {
                 dashWidth = HondaProfile.profile.width(),
                 dashHeight = HondaProfile.profile.height(),
                 learned = learnedLabel(),
+                carlifeCanvas = settings.getString("carlife_canvas", "AUTO") ?: "AUTO",
                 scale = when (settings.getString("scale", StreamProfile.Scale.FIT.name)) {
                     StreamProfile.Scale.CROP.name -> StreamProfile.Scale.CROP
                     StreamProfile.Scale.STRETCH.name -> StreamProfile.Scale.STRETCH
@@ -162,6 +165,16 @@ class ProjectionService : Service() {
         else StreamProfile(base.width(), base.height(), base.fps(), base.bitrate(), 0, 0, scale)
     }
 
+    internal fun selectCarLifeCanvas(value: String) {
+        if (source != null || output != null) return
+        settings.edit().putString("carlife_canvas", value).apply()
+        mutableState.update { it.copy(carlifeCanvas = value) }
+        record(
+            if (value == "AUTO") "CarLife 分辨率：自动（请求车机分辨率）"
+            else "CarLife 分辨率：固定 $value（仪表侧仍按车机分辨率输出）",
+        )
+    }
+
     internal fun selectScale(scale: StreamProfile.Scale) {
         if (state.value.outputRunning) return
         settings.edit().putString("scale", scale.name).apply()
@@ -236,8 +249,17 @@ class ProjectionService : Service() {
         // 向 CarLife 申请「车机分辨率」：把它填进 Car+ → 智慧车载 → 自定义分辨率，
         // CarLife 就会按这个比例重排 UI。没有学习值时用预设兜底。
         val learned = LearnedSizes.lookup(this)
-        val canvasWidth = (learned?.width ?: HondaProfile.profile.width()) and 1.inv()
-        val canvasHeight = (learned?.height ?: HondaProfile.profile.height()) and 1.inv()
+        val requested = settings.getString("carlife_canvas", "AUTO") ?: "AUTO"
+        val canvasWidth: Int
+        val canvasHeight: Int
+        if (requested != "AUTO") {
+            val parts = requested.split('x')
+            canvasWidth = parts.getOrNull(0)?.toIntOrNull() ?: 848
+            canvasHeight = parts.getOrNull(1)?.toIntOrNull() ?: 480
+        } else {
+            canvasWidth = (learned?.width ?: HondaProfile.profile.width()) and 1.inv()
+            canvasHeight = (learned?.height ?: HondaProfile.profile.height()) and 1.inv()
+        }
         record("向 CarLife 申请画布 ${canvasWidth}×${canvasHeight}（Car+ 智慧车载里的自定义分辨率应填同一个值）")
         val session = CarLifeSession(canvasWidth, canvasHeight, state.value.fps)
         source = session
@@ -466,7 +488,10 @@ class ProjectionService : Service() {
             this.height = height
             dispatch { mutableState.update { it.copy(width = width, height = height) } }
             if (height > 0) settings.edit().putFloat("carlife_aspect", width.toFloat() / height).apply()
-            onState("CarLife 已协商 " + width + "×" + height + " · " + fps + " FPS，等待画面")
+            val dash = LearnedSizes.lookup(this@ProjectionService)
+            val mismatch = dash != null && (width != dash.width || height != dash.height)
+            onState("CarLife 已协商 " + width + "×" + height + " · " + fps + " FPS，等待画面"
+                + if (mismatch) "（与仪表 " + dash.width + "×" + dash.height + " 不同，输出端会缩放）" else "")
         }
 
         @Synchronized
