@@ -1,0 +1,99 @@
+# HondaDash
+
+**简体中文** · [English](README.en.md)
+
+在安卓手机上运行**本机 CarLife**（OPPO Car+ 内的车联组件），把画面通过 **Wi-Fi Direct** 投送到仪表，并把仪表/车机上的触摸回传给 CarLife。本项目是 [CarWithin](https://github.com/xmz28/CarWithin) 安卓端的**本田向二次开发分支**：换皮、换包名、去掉上游的赞赏与自更新渠道，保留全部协议实现，并补上了自用签名、CI 与发布流程。
+
+> 代码沿用上游的 **AGPL-3.0**。分发本项目的修改版时，必须同样以 AGPL-3.0 提供完整源码。来源与改动说明见 [UPSTREAM.md](UPSTREAM.md)。
+
+## 和上游的差别
+
+| 项 | 上游 CarWithin Android | 本分支 HondaDash |
+|---|---|---|
+| 应用名 / 包名 | CarWithin / `com.xmz28.carwithin` | HondaDash / `com.hondadash.app` |
+| 命名空间 | `com.example.carwithin` | `com.hondadash.app` |
+| 主题色 / 图标 | 蓝紫系 | 本田红 `#CC0000` + 自绘速度箭头标 |
+| 赞赏、抖音入口 | 有 | 已移除 |
+| 自更新渠道 | `xmz28/CarWithin` | `gcjer/HondaDash`，默认**不**自动检查 |
+| 签名 | 发布者自有 | 仓库内自用 keystore，本机与 CI 一致 |
+| CI | 无 | GitHub Actions 打包 + 打 tag 自动发布 APK 与 `update.json` |
+| 协议实现 | — | **未修改**，与上游一致 |
+
+## 下载与安装
+
+- GitHub Actions 每次构建都会产出 `hondadash-apk` 构件（debug + release）。
+- 打 tag（例如 `v0.1.0`）会自动创建 Release，附带 `HondaDash-<版本>.apk` 与 `update.json`。
+- 最低安装目标 Android 8.0（API 26）。
+
+## 使用流程
+
+1. 打开手机 Wi-Fi，让仪表进入投屏 / 导航互联模式。
+2. 首页 →「当前输出」→ 选择仪表类型 → 扫描并连接。首次扫描按系统提示授予**附近设备**（Android 13+）或**位置**权限。
+3. 回首页点「启动本机 CarLife」。进入 Car+ 后可以回 HondaDash 看预览或切全屏；应用会把画面推给已连接的仪表，下次启动会尝试重连上次成功的仪表。
+4. 没画面时，先在「当前输出」里推**动态测试图**，用来区分「编码/网络问题」和「CarLife 问题」。
+
+「设置 → 画面帧率」可选 20 / 25 / 30 FPS（作用于本机 CarLife 与九号 5 寸；其他仪表用各自预设）。
+
+## 兼容性（继承自上游，未重新验证）
+
+| 设备或功能 | 验证范围 |
+|---|---|
+| OPPO PHB110，Android 16 | 上游已验证本机 CarLife 出画与触控 |
+| 九号 5 寸 / 7 寸 / 4.3 寸 | 5 寸已验证；7 寸、4.3 寸为实验模式 |
+| 台铃 4.3 寸、极核 6.2 寸 | 已接入协议预设，待真机验证 |
+| **本田仪表 / 车机** | **尚未适配**，见 [docs/HONDA-ADAPTATION.md](docs/HONDA-ADAPTATION.md) |
+
+最关键的前置条件：**手机必须自带可用的 CarLife 组件**（首版以 OPPO Car+ 为测试环境）。HondaDash 干的是「假装车机」去连本机 `127.0.0.1` 上的 CarLife，其他品牌的手机/车联组件需要单独验证。
+
+## 从源码构建
+
+需要 **JDK 21** 和 **Android SDK 37**。
+
+```bash
+export ANDROID_HOME=/path/to/android-sdk
+export JAVA_HOME=/path/to/jdk-21
+./gradlew testDebugUnitTest lintDebug assembleDebug      # Debug
+./gradlew assembleRelease                                 # 签名 release（读 keystore.properties）
+```
+
+产物：`app/build/outputs/apk/debug/app-debug.apk`、`app/build/outputs/apk/release/app-release.apk`。
+
+用 Android Studio 打开仓库根目录即可（工程在根目录，不在子目录）。
+
+## 发布流程
+
+```bash
+# 1. 改版本：app/build.gradle.kts 里的 versionCode / versionName
+# 2. 写更新说明（会进 update.json 和 App 的「版本记录」）
+$EDITOR RELEASE_NOTES.md
+# 3. 打 tag 推送，CI 自动发布
+git tag v0.1.0 && git push origin main --tags
+```
+
+App 内的「检查更新」会读 `releases/download/v<versionName>/update.json`，并校验 APK 名称、大小与 sha256。
+
+## 目录结构
+
+```
+app/src/main/java/com/hondadash/app/
+├── MainActivity.kt          Compose 单 Activity 全部界面
+├── Brand.kt                 品牌/仓库常量（改品牌先看这里）
+├── ProjectionService.kt     前台服务、状态机、CarLife 会话编排
+├── MirrorSession.java       编码 + 分包发送主循环
+├── InstrumentOutput.kt      仪表型号枚举 + 预览帧源
+├── StreamProfile.java       分辨率/帧率/码率/传输方式
+├── DeviceCatalog.java       仪表名正则
+├── P2pController.java       Wi-Fi Direct
+├── Kcp.java                 ikcp 移植（九号 7 寸）
+├── TailingConnection.java   台铃 / 极核 PXC TCP 会话
+├── *Protocol.java           三种私有线格式
+└── vendor/carlife/CarLifeLink.java   CarLife HU 协议栈
+tools/                      品牌图标生成、update.json 生成
+docs/                       适配笔记
+```
+
+## 许可
+
+- 本项目：AGPL-3.0，见 [LICENSE](LICENSE)。
+- 第三方与上游来源：[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)、[UPSTREAM.md](UPSTREAM.md)。
+- 「Honda / 本田」为其权利人商标，本项目为个人非官方工具，与其无关联。
