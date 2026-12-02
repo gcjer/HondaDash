@@ -220,6 +220,7 @@ public final class CarLifeLink {
             drainVideoInitReplies();
             Proto.Writer writer = new Proto.Writer().int32(1, width).int32(2, height).int32(3, fps);
             if (dpi > 0) writer.int32(4, dpi);
+            writer.int32(8, 0).int32(9, 0);
             sendCmd(MSG_VIDEO_INIT, writer.toByteArray());
             return videoInitReplies.poll(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
         } catch (Exception e) {
@@ -574,7 +575,8 @@ public final class CarLifeLink {
                 mdEncryptReady = true;
                 videoInitSent = true;
                 sendCmd(MSG_VIDEO_INIT, new Proto.Writer()
-                        .int32(1, reqWidth).int32(2, reqHeight).int32(3, reqFps).toByteArray());
+                        .int32(1, reqWidth).int32(2, reqHeight).int32(3, reqFps)
+                        .int32(8, 0).int32(9, 0).toByteArray());
                 state("请求画布 " + reqWidth + "x" + reqHeight + "@" + reqFps);
                 break;
             }
@@ -634,6 +636,8 @@ public final class CarLifeLink {
             Proto.Writer body = new Proto.Writer().int32(1, 1).message(2, feature.toByteArray());
             sendCmd(MSG_FEATURES, body.toByteArray());
             state("已声明内容加密能力");
+            d("特征声明：CONTENT_ENCRYPTION=1（对比参考实现还有 I_FRAME_INTERVAL / "
+                    + "CONNECT_TYPE / DISABLE_RESOLUTION_OPTION，暂未启用以免影响已通的链路）");
         } catch (IOException e) {
             d("发送能力声明失败：" + e);
         }
