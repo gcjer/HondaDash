@@ -27,20 +27,6 @@ internal object LearnedSizes {
         return width to height
     }
 
-    /**
-     * 把学习到的尺寸套进预设：只收紧、不放大，并保证构造校验通过（上限 ≤ 预设画布）。
-     * 预设没有上限（0）时保持「自动跟随仪表」，不做收紧。
-     */
-    fun cap(base: StreamProfile, learned: Pair<Int, Int>?): StreamProfile {
-        if (learned == null || base.capWidth() == 0) return base
-        val width = minOf(learned.first, base.width()) and 1.inv()
-        val height = minOf(learned.second, base.height()) and 1.inv()
-        if (width < 64 || height < 64) return base
-        return runCatching {
-            StreamProfile(base.width(), base.height(), base.fps(), base.bitrate(), width, height, base.scale())
-        }.getOrDefault(base)
-    }
-
     fun remember(context: android.content.Context, huid: String, name: String, width: Int, height: Int) {
         if (parse(format(width, height)) == null) return
         val label = if (name.isBlank() || name == "-") huid.take(12) else name

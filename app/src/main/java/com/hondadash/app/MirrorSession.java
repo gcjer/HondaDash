@@ -85,7 +85,7 @@ public final class MirrorSession {
 
     public void run() {
         if (stopped) return;
-        PxcConnection session = new PxcConnection(context, route, profile, listener);
+        PxcConnection session = new PxcConnection(context, route, listener);
         session.touchSink((action, x, y) -> {
             TouchSink sink = touchSink;
             if (sink != null) sink.touch(action, x, y);

@@ -57,7 +57,6 @@ final class PxcConnection implements AutoCloseable {
 
     private final Route route;
     private final MirrorSession.Listener listener;
-    private final StreamProfile profile;
     private final String label;
     private final List<Closeable> resources = new CopyOnWriteArrayList<>();
     private final ExecutorService threads = Executors.newCachedThreadPool();
@@ -93,14 +92,13 @@ final class PxcConnection implements AutoCloseable {
     private long lastTouchDownAt, lastTouchEventAt;
     private ScheduledFuture<?> touchRelease;
 
-    PxcConnection(android.content.Context context, Route route, StreamProfile profile, MirrorSession.Listener listener) {
+    PxcConnection(android.content.Context context, Route route, MirrorSession.Listener listener) {
         this.context = context;
         this.route = route;
-        this.profile = profile;
         this.listener = listener;
         this.label = route.name();
-        this.mediaWidth = profile.width();
-        this.mediaHeight = profile.height();
+        this.mediaWidth = 480;
+        this.mediaHeight = 640;
     }
 
     void touchSink(TouchSink sink) { touchSink = sink; }
@@ -372,7 +370,7 @@ final class PxcConnection implements AutoCloseable {
                 case 16: {
                     HondaMedia.Negotiated negotiated;
                     try {
-                        negotiated = HondaMedia.parse(payload, profile.capWidth(), profile.capHeight());
+                        negotiated = HondaMedia.parse(payload);
                     } catch (IllegalArgumentException e) {
                         throw new IOException(e.getMessage(), e);
                     }

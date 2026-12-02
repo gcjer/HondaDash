@@ -72,8 +72,8 @@ class ProjectionService : Service() {
                 // 预览框和向 CarLife 申请的画布都用仪表的纵横比（本田常见 3:4 竖屏）
                 width = HondaProfile.profile.width(),
                 height = HondaProfile.profile.height(),
-                dashWidth = HondaProfile.profile.capWidth(),
-                dashHeight = HondaProfile.profile.capHeight(),
+                dashWidth = HondaProfile.profile.width(),
+                dashHeight = HondaProfile.profile.height(),
                 learned = learnedLabel(),
             )
         }
@@ -143,17 +143,17 @@ class ProjectionService : Service() {
             it.width.toString() + "×" + it.height + (if (it.name.isBlank()) "" else " · " + it.name)
         }.orEmpty()
 
-    private fun profileFor(): StreamProfile =
-        LearnedSizes.cap(HondaProfile.profile, LearnedSizes.lookup(this)?.let { it.width to it.height })
+    /** 尺寸完全自适应：直接用预设（码率/帧率/缩放），回包尺寸交由仪表协商。 */
+    private fun profileFor(): StreamProfile = HondaProfile.profile
 
     internal fun clearLearned() {
         LearnedSizes.clear(this)
         mutableState.update {
             it.copy(learned = learnedLabel(),
-                dashWidth = HondaProfile.profile.capWidth(),
-                dashHeight = HondaProfile.profile.capHeight())
+                dashWidth = HondaProfile.profile.width(),
+                dashHeight = HondaProfile.profile.height())
         }
-        record("已清除学习到的仪表尺寸，下次连接重新学习")
+        record("已清除仪表尺寸记忆，下次连接重新学习")
     }
 
     internal fun exportDiagnostics() {
@@ -181,12 +181,9 @@ class ProjectionService : Service() {
         appendLine("仪表路由: " + (active?.let { it.iface() + " " + it.local().hostAddress + " → " + it.remote().hostAddress } ?: "未连接")
             + " · " + current.connection)
         appendLine("投屏: " + current.output + " · 运行=" + current.outputRunning + " · 测试图=" + current.testPattern)
-        appendLine("CarLife 组件: com.oplus.ocar=" + installed("com.oplus.ocar")
-            + " · com.baidu.carlife.oppo=" + installed("com.baidu.carlife.oppo"))
+        appendLine("CarLife 组件: " + CarLifeSource.installed(this@ProjectionService).joinToString("、") { it.title + "(" + it.packageName + ")" }
+            .ifBlank { "未检测到" })
     }
-
-    private fun installed(pkg: String): Boolean =
-        runCatching { packageManager.getPackageInfo(pkg, 0) != null }.getOrDefault(false)
 
     internal fun selectFps(fps: Int) {
         if (source != null || output != null || fps !in listOf(20, 25, 30)) return

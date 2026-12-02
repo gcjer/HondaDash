@@ -534,7 +534,7 @@ class MainActivity : ComponentActivity() {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text("Honda CarLife", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         Text(
-                            if (state.carLifeRunning) state.source else "OPPO Car+ · 未启动",
+                            if (state.carLifeRunning) state.source else CarLifeSource.describe(this@MainActivity) + " · 未启动",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 2,
@@ -563,7 +563,7 @@ class MainActivity : ComponentActivity() {
                             factory = { PreviewView(it, service) },
                         )
                         Text(
-                            "仪表画布 ${state.dashWidth}×${state.dashHeight}",
+                            "仪表画布 ${state.dashWidth}×${state.dashHeight} · 自适应",
                             modifier = Modifier.align(Alignment.TopStart).padding(start = 12.dp, top = 10.dp),
                             style = MaterialTheme.typography.labelSmall,
                             color = UiColor.White.copy(alpha = 0.35f),
@@ -635,7 +635,7 @@ class MainActivity : ComponentActivity() {
                 androidx.compose.foundation.layout.Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(HondaProfile.TITLE, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                        Text(state.learned.ifBlank { "尺寸连接后自动学习" },
+                        Text(state.learned.ifBlank { "尺寸自动跟随仪表" },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -851,22 +851,21 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * 打开本机车联界面。默认目标是 OPPO Car+（`com.oplus.ocar`），
-     * 依次尝试 CarLife 活动 → Car+ 启动入口 → 百度 CarLife OPPO 版，并记录命中的组件。
+     * 打开本机车联界面：装了什么开什么（见 [CarLifeSource]）。
+     *
+     * 注意：会话协议按 OPPO Car+ 逆向，换成别家组件即使能打开，端口/握手也可能对不上，
+     * 这种情况需要在日志里确认（会自动记录识别到的组件）。
      */
     private fun openCarLife(activity: Activity, service: ProjectionService) {
-        val candidates = listOfNotNull(
-            Intent().setComponent(ComponentName("com.oplus.ocar", "com.oplus.ocar.CarlifeActivity")),
-            packageManager.getLaunchIntentForPackage("com.oplus.ocar"),
-            packageManager.getLaunchIntentForPackage("com.baidu.carlife.oppo"),
-        )
-        for (intent in candidates) {
-            if (runCatching { activity.startActivity(intent) }.isSuccess) {
-                service.record("已打开车联界面：" + intent.component?.flattenToShortString())
-                return
-            }
+        val known = CarLifeSource.installed(this)
+        service.record("车联组件：" + (known.joinToString("、") { it.title }.ifBlank { "未检测到" }))
+        val opened = CarLifeSource.launchAny(this)
+        if (opened == null) {
+            service.record("没有可打开的车联组件；本应用按 OPPO Car+ 协议实现，其他厂商需另行适配")
+            android.widget.Toast.makeText(this, "未检测到可用的车联组件（需要 OPPO Car+）", android.widget.Toast.LENGTH_LONG).show()
+        } else {
+            service.record("已打开车联界面：" + opened.component?.flattenToShortString())
         }
-        service.record("未找到可打开的车联组件（默认 OPPO Car+），请从系统车联界面手动进入 CarLife")
     }
 }
 

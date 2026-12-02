@@ -21,12 +21,15 @@ public final class HondaMedia {
 
     public record Negotiated(int width, int height, int fps, int encoder, byte extension) {}
 
-    public static Negotiated parse(byte[] payload, int capWidth, int capHeight) {
+    /** 编码安全框：单个方向最多 1280（长边按方向取），超出就等比缩小，绝不单轴裁剪。 */
+    private static final int LONG_EDGE = 1280, SHORT_EDGE = 720;
+
+    public static Negotiated parse(byte[] payload) {
         if (payload == null || payload.length < 4) throw new IllegalArgumentException("仪表媒体配置缺少完整尺寸");
         ByteBuffer body = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN);
         int reportedWidth = body.getShort() & 0xffff;
         int reportedHeight = body.getShort() & 0xffff;
-        if (reportedWidth < 240 || reportedWidth > 1920 || reportedHeight < 240 || reportedHeight > 1080)
+        if (reportedWidth < 240 || reportedWidth > 1920 || reportedHeight < 240 || reportedHeight > 1920)
             throw new IllegalArgumentException("仪表媒体尺寸超出安全范围：" + reportedWidth + "×" + reportedHeight);
         int reportedFps = payload.length >= 8 ? body.getInt(4) : 0;
         int fps = reportedFps >= 1 && reportedFps <= 60 ? reportedFps : 30;
@@ -34,11 +37,19 @@ public final class HondaMedia {
         if (encoder == 0) encoder = 2;
         byte extension = payload.length >= 30 ? payload[29] : 0;
 
-        // 偶数对齐后，再套用预设的尺寸上限（仪表显示缓冲比上报画布小的机型必须限死）。
+        // 偶数对齐
         int width = reportedWidth & ~1;
         int height = reportedHeight % 2 == 0 ? reportedHeight : reportedHeight + 1;
-        if (capWidth > 0) width = Math.min(width, capWidth & ~1);
-        if (capHeight > 0) height = Math.min(height, capHeight & ~1);
+
+        // 自适应：默认就用仪表上报的尺寸。只有超出编码安全框才等比缩小，
+        // 单轴裁剪/固定上限会让横屏仪表被压成方块、竖屏仪表被压扁。
+        int boxWidth = reportedWidth >= reportedHeight ? LONG_EDGE : SHORT_EDGE;
+        int boxHeight = reportedWidth >= reportedHeight ? SHORT_EDGE : LONG_EDGE;
+        double scale = Math.min(1.0, Math.min((double) boxWidth / width, (double) boxHeight / height));
+        if (scale < 1.0) {
+            width = Math.max(64, (int) Math.round(width * scale) & ~1);
+            height = Math.max(64, (int) Math.round(height * scale) & ~1);
+        }
         return new Negotiated(width, height, fps, encoder, extension);
     }
 
