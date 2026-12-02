@@ -2,7 +2,7 @@
 
 本分支只保留本田 PXC（EasyConn）通道。本文记录它怎么工作、换车型改哪里，以及**为什么不支持**本田两轮 TFT。
 
-## 1. 已实现：五羊本田 / 新大洲本田（PXC / EasyConn）
+## 1. 已实现：本田（PXC / EasyConn）
 
 协议按 iOS 端 [CarWithin-wuyang](https://github.com/gcjer/CarWithin-wuyang) 的
 `App/PxcConnection.swift`（官方 App 实车抓包确认）逐条移植。
@@ -38,17 +38,16 @@
 **尺寸规则**（最容易被忽略、最容易黑屏的一条）
 
 - 仪表上报的尺寸先做**偶数对齐**，再套用本机预设的**上限**；
-- 五羊本田：NWF125 上报 480×638，显示缓冲约 432×528，所以回包**限死 480×624**，
-  超出后仪表就黑屏（iOS 实测 480×624 就黑）；
-- 新大洲本田：尺寸未实测，上限为「自动」——直接采用仪表上报的尺寸；
+- 默认上限 **480×624**：NWF125 上报 480×638，显示缓冲约 432×528，超出就黑屏；
+- 出画成功后把协商尺寸按 HUID 记下来，下次连接自动套用（`LearnedSizes`，可在「诊断与实验」清除）；
 - 编码器按**协商后的尺寸**创建，不是预设值。
 
 ## 2. 换车型改哪里
 
 | 想改的东西 | 位置 |
 |---|---|
-| 尺寸上限 / 画布 / 帧率 / 码率 | `StreamProfile.wuyang()` 或 `StreamProfile.sundiro()` |
-| 下拉菜单里的名字 | `InstrumentOutput.kt` 的 `InstrumentModel` 枚举 |
+| 尺寸上限 / 画布 / 帧率 / 码率 | `StreamProfile.honda()` |
+| 仪表显示名 | `HondaProfile.TITLE` |
 | 仪表 IP 不是网关 .1 | `WifiRoute.current()`（目前取当前 Wi-Fi 的网关，失败回退 last octet=1） |
 | 触摸/日夜模式等新命令 | `PxcConnection.control()` / `media()` |
 | 首页说明文案 | `MainActivity.kt` 的 `Output()` 末尾 |

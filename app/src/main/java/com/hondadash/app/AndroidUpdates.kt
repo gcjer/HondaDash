@@ -30,6 +30,8 @@ internal object AndroidUpdates {
         val minSdk: Int,
         val notes: String,
         val download: String,
+        val sha256: String,
+        val size: Long,
     )
 
     private data class Candidate(val release: Release, val assets: JSONArray, val published: String)
@@ -99,7 +101,7 @@ internal object AndroidUpdates {
         check(asset.getString("browser_download_url") == download && size > 0 && (!json.has("size") || json.getLong("size") == size) &&
             (assetDigest.isBlank() || assetDigest == "null" || assetDigest.equals("sha256:$sha256", true))
         ) { "APK 附件与更新清单不一致" }
-        return Update(candidate.release, version, build, minSdk, json.optString("notes"), download)
+        return Update(candidate.release, version, build, minSdk, json.optString("notes"), download, sha256, size)
     }
 
     private fun JSONArray.asset(name: String): JSONObject? =

@@ -23,35 +23,34 @@ class LearnedSizesTest {
 
     @Test
     fun learnedSizeTightensThePresetCap() {
-        val base = StreamProfile.wuyang()
-        val capped = LearnedSizes.cap(base, 480 to 638)
+        val capped = LearnedSizes.cap(StreamProfile.honda(), 480 to 638)
         assertEquals(480, capped.capWidth())
         assertEquals(624, capped.capHeight()) // 不能超过预设画布
     }
 
     @Test
     fun learnedSizeNeverEnlargesTheCap() {
-        val capped = LearnedSizes.cap(StreamProfile.wuyang(), 800 to 480)
+        val capped = LearnedSizes.cap(StreamProfile.honda(), 800 to 480)
         assertEquals(480, capped.capWidth())
         assertEquals(480, capped.capHeight())
     }
 
     @Test
     fun missingRecordKeepsPresetUntouched() {
-        val base = StreamProfile.wuyang()
+        val base = StreamProfile.honda()
         assertSame(base, LearnedSizes.cap(base, null))
     }
 
     @Test
-    fun autoSizedPresetStaysAutomatic() {
-        val sundiro = StreamProfile.sundiro()
-        assertSame(sundiro, LearnedSizes.cap(sundiro, 480 to 624))
-        assertEquals(0, LearnedSizes.cap(sundiro, 480 to 624).capWidth())
+    fun autoSizedProfileStaysAutomatic() {
+        val auto = StreamProfile(480, 640, 30, 3_000_000, 0, 0, StreamProfile.Scale.FIT)
+        assertSame(auto, LearnedSizes.cap(auto, 480 to 624))
+        assertEquals(0, LearnedSizes.cap(auto, 480 to 624).capWidth())
     }
 
     @Test
     fun unusableLearnedSizeFallsBackToPreset() {
-        val base = StreamProfile.wuyang()
+        val base = StreamProfile.honda()
         assertSame(base, LearnedSizes.cap(base, 10 to 10))
     }
 }

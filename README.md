@@ -13,7 +13,7 @@
 | 项 | 上游 CarWithin Android | 本分支 HondaDash |
 |---|---|---|
 | 应用名 / 包名 | CarWithin / `com.xmz28.carwithin` | HondaDash / `com.hondadash.app` |
-| 支持的仪表 | 九号 5/7/4.3 寸、台铃 4.3 寸、极核 6.2 寸 | **仅本田**：五羊本田、新大洲本田 |
+| 支持的仪表 | 九号 5/7/4.3 寸、台铃 4.3 寸、极核 6.2 寸 | **仅本田**（型号无需选择，尺寸自动学习） |
 | 命名空间 | `com.example.carwithin` | `com.hondadash.app` |
 | 主题色 / 图标 | 蓝紫系 | 本田红 `#CC0000` + 自绘速度箭头标 |
 | 赞赏、抖音入口 | 有 | 已移除 |
@@ -43,8 +43,7 @@
 | 设备或功能 | 验证范围 |
 |---|---|
 | OPPO PHB110，Android 16 | 上游已验证本机 CarLife 出画与触控 |
-| 五羊本田（NWF125 等） | 协议按 iOS 端实车抓包实现（480×638 → 回 480×624、SN 校验、首帧 8 字节前缀、触摸回传），**待本机真机验证** |
-| 新大洲本田 | 同一套 PXC 协议，尺寸自动跟随仪表上报，**待真机验证** |
+| 本田（NWF125 等） | 协议按 iOS 端实车抓包实现（480×638 → 回 480×624、SN 校验、首帧 8 字节前缀、触摸回传），出画后自动学习尺寸 |
 | 本田两轮 TFT（RoadSync / BLE） | 不支持，属于另一条 BLE 技术路线，见 [docs/HONDA-ADAPTATION.md](docs/HONDA-ADAPTATION.md) |
 
 最关键的前置条件：**手机必须自带可用的 CarLife 组件**（首版以 OPPO Car+ 为测试环境）。HondaDash 干的是「假装车机」去连本机 `127.0.0.1` 上的 CarLife，其他品牌的手机/车联组件需要单独验证。
@@ -94,7 +93,8 @@ $EDITOR RELEASE_NOTES.md
 git tag v0.1.0 && git push origin main --tags
 ```
 
-App 内的「检查更新」会读 `releases/download/v<versionName>/update.json`，并校验 APK 名称、大小与 sha256。
+App 内的「检查更新」会读 `releases/download/v<versionName>/update.json`，校验 APK 名称、大小与 sha256 后
+**在 App 内下载并拉起系统安装器覆盖安装**（首次需要在系统里允许 HondaDash 安装未知应用）。
 
 ## 目录结构
 

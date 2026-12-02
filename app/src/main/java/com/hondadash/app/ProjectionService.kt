@@ -27,12 +27,15 @@ internal data class ProjectionState(
     val connected: Boolean = false,
     val connecting: Boolean = false,
     val carLifeRunning: Boolean = false,
+    /** CarLife 画面（协商结果）。 */
     val width: Int = 480,
     val height: Int = 624,
+    /** 仪表画布（回包尺寸，默认 480×624，出画后按学习结果更新）。 */
+    val dashWidth: Int = 480,
+    val dashHeight: Int = 624,
     val outputRunning: Boolean = false,
     val testPattern: Boolean = false,
     val fps: Int = 20,
-    val model: InstrumentModel = InstrumentModel.WUYANG_HONDA,
     val learned: String = "",
     val logs: List<String> = emptyList(),
 )
@@ -63,18 +66,17 @@ class ProjectionService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        val savedModel = InstrumentModel.entries.find { it.name == settings.getString("model", null) }
         mutableState.update {
-            val model = savedModel ?: it.model
             it.copy(
                 fps = settings.getInt("fps", 20).takeIf { fps -> fps in listOf(20, 25, 30) } ?: 20,
-                model = model,
                 // 预览框和向 CarLife 申请的画布都用仪表的纵横比（本田常见 3:4 竖屏）
-                width = model.profile.width(),
-                height = model.profile.height(),
+                width = HondaProfile.profile.width(),
+                height = HondaProfile.profile.height(),
+                dashWidth = HondaProfile.profile.capWidth(),
+                dashHeight = HondaProfile.profile.capHeight(),
+                learned = learnedLabel(),
             )
         }
-        mutableState.update { it.copy(learned = learnedLabel(it.model)) }
         getSystemService(NotificationManager::class.java)
             .createNotificationChannel(NotificationChannel(CHANNEL, "投屏会话", NotificationManager.IMPORTANCE_LOW))
     }
@@ -136,27 +138,21 @@ class ProjectionService : Service() {
 
     // ------------------------------------------------------------ 设置
 
-    internal fun selectModel(model: InstrumentModel) {
-        if (state.value.connecting || route != null) return
-        mutableState.update {
-            it.copy(model = model, width = model.profile.width(), height = model.profile.height(),
-                learned = learnedLabel(model))
-        }
-        settings.edit().putString("model", model.name).apply()
-        record("当前输出：" + model.title + " · " + model.profile.label())
-    }
-
-    private fun learnedLabel(model: InstrumentModel): String =
-        LearnedSizes.lookup(this, model.name)?.let {
+    private fun learnedLabel(): String =
+        LearnedSizes.lookup(this)?.let {
             it.width.toString() + "×" + it.height + (if (it.name.isBlank()) "" else " · " + it.name)
         }.orEmpty()
 
-    private fun profileFor(model: InstrumentModel): StreamProfile =
-        LearnedSizes.cap(model.profile, LearnedSizes.lookup(this, model.name)?.let { it.width to it.height })
+    private fun profileFor(): StreamProfile =
+        LearnedSizes.cap(HondaProfile.profile, LearnedSizes.lookup(this)?.let { it.width to it.height })
 
     internal fun clearLearned() {
         LearnedSizes.clear(this)
-        mutableState.update { it.copy(learned = learnedLabel(it.model)) }
+        mutableState.update {
+            it.copy(learned = learnedLabel(),
+                dashWidth = HondaProfile.profile.capWidth(),
+                dashHeight = HondaProfile.profile.capHeight())
+        }
         record("已清除学习到的仪表尺寸，下次连接重新学习")
     }
 
@@ -178,7 +174,7 @@ class ProjectionService : Service() {
     internal fun diagnosticsText(): String = buildString {
         val current = state.value
         val active = route
-        appendLine("输出型号: " + current.model.name + " (" + current.model.title + ") " + current.model.profile.label())
+        appendLine("输出: 本田 · " + HondaProfile.profile.label())
         appendLine("已学习尺寸: " + current.learned.ifBlank { "无" })
         appendLine("CarLife: " + (if (current.carLifeRunning) "运行中" else "未运行") + " · " + current.source)
         appendLine("CarLife 画布: " + current.width + "x" + current.height + " · 目标帧率 " + current.fps)
@@ -204,7 +200,7 @@ class ProjectionService : Service() {
         if (source != null) return
         if (state.value.testPattern) stopOutput()
         keepRunning()
-        val canvas = state.value.model.profile
+        val canvas = HondaProfile.profile
         val session = CarLifeSession(canvas.width(), canvas.height(), state.value.fps)
         source = session
         autoOutput = withInstrument
@@ -259,10 +255,9 @@ class ProjectionService : Service() {
         if ((!testPattern && source == null) || output != null) return
         keepRunning()
         lateinit var session: InstrumentOutput
-        val model = state.value.model
         var failed: String? = null
         session = InstrumentOutput(
-            this, target, profileFor(model), if (testPattern) null else preview,
+            this, target, profileFor(), if (testPattern) null else preview,
             onStatus = { status ->
                 main.post {
                     if (output === session) mutableState.update { it.copy(output = status) }
@@ -283,8 +278,10 @@ class ProjectionService : Service() {
             },
             onLearned = { width, height, huid, name ->
                 main.post {
-                    LearnedSizes.remember(this, state.value.model.name, huid, name, width, height)
-                    mutableState.update { it.copy(learned = learnedLabel(it.model)) }
+                    LearnedSizes.remember(this, huid, name, width, height)
+                    mutableState.update {
+                        it.copy(learned = learnedLabel(), dashWidth = width, dashHeight = height)
+                    }
                     record("已学习仪表尺寸：" + width + "×" + height + (if (name.isBlank()) "" else " · " + name))
                 }
             },

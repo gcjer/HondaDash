@@ -5,93 +5,86 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
-import android.view.SurfaceHolder
-import android.view.SurfaceView
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.view.MotionEvent
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.runtime.remember
-import androidx.compose.material3.Button
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
-import com.hondadash.app.ui.theme.HondaDashTheme
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.automirrored.outlined.ArrowForward
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.Build
-import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.DateRange
-import androidx.compose.material.icons.outlined.FavoriteBorder
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.res.vectorResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color as UiColor
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.lifecycleScope
+import com.hondadash.app.ui.theme.HondaDashTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -108,6 +101,7 @@ class MainActivity : ComponentActivity() {
             projection = null
         }
     }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -125,31 +119,41 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
-    private enum class Page { HOME, SETTINGS, OUTPUT, ABOUT, HISTORY, DIAGNOSTICS, FULLSCREEN }
+    override fun onDestroy() {
+        if (bound) unbindService(connection)
+        super.onDestroy()
+    }
+
+    private enum class Page { HOME, INSTRUMENT, SETTINGS, LOGS, ABOUT }
+
+    private data class Installing(
+        val update: AndroidUpdates.Update,
+        val percent: Int = -1,
+        val error: String? = null,
+        val file: java.io.File? = null,
+    )
+
+    private data class Detail(
+        val title: String,
+        val message: String,
+        val update: AndroidUpdates.Update? = null,
+        val url: String? = null,
+    )
 
     @Composable
     private fun Interface() {
         var page by rememberSaveable { mutableStateOf(Page.HOME) }
-        var outputParent by rememberSaveable { mutableStateOf(Page.HOME) }
-        fun showOutput(parent: Page) {
-            outputParent = parent
-            page = Page.OUTPUT
-        }
-        fun depth(destination: Page) = when (destination) {
-            Page.HOME -> 0
-            Page.OUTPUT -> if (outputParent == Page.SETTINGS) 2 else 1
-            Page.SETTINGS, Page.FULLSCREEN -> 1
-            Page.ABOUT, Page.DIAGNOSTICS -> 2
-            Page.HISTORY -> 3
-        }
+        var fullscreen by rememberSaveable { mutableStateOf(false) }
         var automatic by remember {
             mutableStateOf(getSharedPreferences("android_updates", MODE_PRIVATE).getBoolean("enabled", false))
         }
         var checking by remember { mutableStateOf(false) }
-        var result by remember { mutableStateOf<UpdateResult?>(null) }
+        var detail by remember { mutableStateOf<Detail?>(null) }
+        var install by remember { mutableStateOf<Installing?>(null) }
         val service = projection
         val state = service?.state?.collectAsState()?.value ?: ProjectionState()
         val idle = service != null && !state.carLifeRunning && !state.outputRunning && !state.connecting
+
         fun check(manual: Boolean) {
             if (checking) return
             checking = true
@@ -165,9 +169,9 @@ class MainActivity : ComponentActivity() {
                             update == null -> "尚无 Android 发布"
                             update.build <= BuildConfig.VERSION_CODE -> "已是最新版本"
                             update.minSdk > Build.VERSION.SDK_INT -> "发现更新 · 系统版本不兼容"
-                            else -> "发现 Android 更新"
+                            else -> "发现新版本"
                         }
-                        result = UpdateResult(title, update?.notes.orEmpty().ifBlank {
+                        detail = Detail(title, update?.notes.orEmpty().ifBlank {
                             if (update == null) "公开发布后，可在这里查看版本与下载入口。" else update.release.name
                         }, update)
                     }
@@ -175,394 +179,596 @@ class MainActivity : ComponentActivity() {
                     throw cancelled
                 } catch (failure: Exception) {
                     AndroidUpdates.markChecked(this@MainActivity, false)
-                    if (manual) result = UpdateResult("检查更新失败", failure.message ?: "请稍后重试")
+                    if (manual) detail = Detail("检查更新失败", failure.message ?: "请稍后重试")
                 } finally {
                     checking = false
                 }
             }
         }
+
+        fun startDownload(update: AndroidUpdates.Update) {
+            install = Installing(update)
+            lifecycleScope.launch {
+                try {
+                    val file = UpdateInstaller.download(this@MainActivity, update) { percent ->
+                        install = install?.copy(percent = percent)
+                    }
+                    install = install?.copy(percent = 100, file = file)
+                    if (UpdateInstaller.canInstall(this@MainActivity)) {
+                        UpdateInstaller.install(this@MainActivity, file)
+                        install = null
+                    } else {
+                        UpdateInstaller.requestInstallPermission(this@MainActivity)
+                    }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    install = install?.copy(error = failure.message ?: "下载失败")
+                }
+            }
+        }
+
         LaunchedEffect(resumed, idle, automatic, checking, page) {
             if (resumed && idle && automatic && !checking && page == Page.HOME && AndroidUpdates.isDue(this@MainActivity)) {
                 delay(2_000)
                 check(false)
             }
         }
-        fun back() {
-            page = when (page) {
-                Page.ABOUT, Page.DIAGNOSTICS -> Page.SETTINGS
-                Page.HISTORY -> Page.ABOUT
-                Page.OUTPUT -> outputParent
-                else -> Page.HOME
+
+        BackHandler(enabled = fullscreen || page != Page.HOME) {
+            if (fullscreen) fullscreen = false else page = Page.HOME
+        }
+
+        // 全屏时隐藏状态栏/导航栏，退出时恢复
+        LaunchedEffect(fullscreen) {
+            val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+            if (fullscreen) {
+                controller.systemBarsBehavior =
+                    androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+            } else {
+                controller.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
             }
         }
-        BackHandler(page != Page.HOME) { back() }
-        if (page == Page.FULLSCREEN && service != null) {
-            Box(Modifier.fillMaxSize().background(UiColor(0xFF030819))) {
-                AndroidView(
-                    modifier = Modifier.align(Alignment.Center).fillMaxWidth()
-                        .aspectRatio(state.width.toFloat() / state.height),
-                    factory = { PreviewView(it, service) },
-                )
-                TextButton(onClick = { back() }, modifier = Modifier.align(Alignment.TopStart).statusBarsPadding()) {
-                    Text("‹ 完成", color = UiColor.White)
+
+        if (fullscreen && service != null) {
+            // 等比放进可用区域：横竖屏都不会溢出，多出来的地方是黑边
+            BoxWithConstraints(Modifier.fillMaxSize().background(UiColor(0xFF06070A))) {
+                val ratio = state.width.toFloat() / state.height.coerceAtLeast(1)
+                val width = androidx.compose.ui.unit.min(maxWidth, maxHeight * ratio)
+                Box(
+                    Modifier.align(Alignment.Center).width(width).aspectRatio(ratio),
+                ) { AndroidView(modifier = Modifier.fillMaxSize(), factory = { PreviewView(it, service) }) }
+                Row(Modifier.align(Alignment.TopStart).statusBarsPadding().padding(8.dp)) {
+                    TextButton(onClick = { fullscreen = false }) { Text("完成", color = UiColor.White) }
                 }
             }
         } else {
-            Scaffold(
-                containerColor = MaterialTheme.colorScheme.background,
-                topBar = {
-                    Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)
-                        .statusBarsPadding().heightIn(min = 58.dp).padding(horizontal = 16.dp)) {
-                        val title = when (page) {
-                            Page.HOME -> Brand.NAME
-                            Page.SETTINGS -> "设置"
-                            Page.OUTPUT -> "仪表投屏"
-                            Page.ABOUT -> "关于"
-                            Page.HISTORY -> "版本记录"
-                            Page.DIAGNOSTICS -> "诊断与实验"
-                            Page.FULLSCREEN -> "CarLife"
-                        }
-                        Text(
-                            title,
-                            modifier = Modifier.align(if (page == Page.HOME) Alignment.CenterStart else Alignment.Center),
-                            style = if (page == Page.HOME) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        if (page != Page.HOME && page != Page.ABOUT) {
-                            IconButton(onClick = { back() }, modifier = Modifier.align(Alignment.CenterStart)) {
-                                Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回", tint = MaterialTheme.colorScheme.primary)
+            Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
+                Column(Modifier.fillMaxSize().padding(padding).statusBarsPadding()) {
+                    TopBar(page, onSettings = { page = Page.SETTINGS })
+                    AnimatedContent(
+                        targetState = page,
+                        modifier = Modifier.fillMaxSize(),
+                        transitionSpec = {
+                            val forward = targetState.ordinal > initialState.ordinal
+                            val direction = if (forward) 1 else -1
+                            (slideInHorizontally(tween(220)) { direction * it / 6 } + fadeIn(tween(180))) togetherWith
+                                (slideOutHorizontally(tween(200)) { -direction * it / 8 } + fadeOut(tween(140)))
+                        },
+                        label = "page",
+                    ) { visible ->
+                        Column(
+                            Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                                .padding(horizontal = 20.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            when (visible) {
+                                Page.HOME -> if (service == null) Waiting()
+                                else Home(service, state, fullscreen = { fullscreen = true }, openInstrument = { page = Page.INSTRUMENT })
+                                Page.INSTRUMENT -> if (service != null) Instrument(service, state)
+                                Page.SETTINGS -> Settings(state, idle, automatic, onAutomatic = {
+                                    automatic = it
+                                    getSharedPreferences("android_updates", MODE_PRIVATE).edit()
+                                        .putBoolean("enabled", it).apply()
+                                }, service = service, onLogs = { page = Page.LOGS }, onAbout = { page = Page.ABOUT },
+                                    onCheck = { check(true) }, checking = checking)
+                                Page.LOGS -> Logs(state, service)
+                                Page.ABOUT -> About(service) { title, message, url -> detail = Detail(title, message, url = url) }
                             }
-                        }
-                        if (page == Page.ABOUT) {
-                            TextButton(onClick = { back() }, modifier = Modifier.align(Alignment.CenterEnd)) { Text("完成") }
-                        } else if (page == Page.HOME) {
-                            IconButton(onClick = { page = Page.SETTINGS }, modifier = Modifier.align(Alignment.CenterEnd)) {
-                                Icon(Icons.Outlined.Settings, "设置", tint = MaterialTheme.colorScheme.primary)
-                            }
-                        }
-                    }
-                },
-            ) { padding ->
-                AnimatedContent(
-                    targetState = page,
-                    modifier = Modifier.fillMaxSize().padding(padding).clipToBounds(),
-                    transitionSpec = {
-                        val direction = if (depth(targetState) >= depth(initialState)) 1 else -1
-                        (slideInHorizontally(tween(250, easing = FastOutSlowInEasing)) { direction * it / 5 } +
-                            fadeIn(tween(200))) togetherWith
-                            (slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { -direction * it / 7 } +
-                                fadeOut(tween(140)))
-                    },
-                    label = Brand.NAME + " page transition",
-                ) { visiblePage ->
-                    Column(
-                        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                            .padding(horizontal = 20.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(22.dp),
-                    ) {
-                        when (visiblePage) {
-                            Page.HOME -> {
-                                if (service == null) Text("正在启动投屏服务…")
-                                else Home(service, state, { showOutput(Page.HOME) }, { page = Page.FULLSCREEN }, visiblePage == page)
-                            }
-                            Page.OUTPUT -> if (service != null) Output(service, state)
-                            Page.SETTINGS -> {
-                                Group("连接与画面") {
-                                    Setting(Icons.Outlined.Share, Blue, "当前输出", state.model.title) { showOutput(Page.SETTINGS) }
-                                    Rule()
-                                    var expanded by remember { mutableStateOf(false) }
-                                    Box {
-                                        Setting(ImageVector.vectorResource(R.drawable.ic_frame_speed), Indigo, "画面帧率", "${state.fps} FPS",
-                                            enabled = idle) { expanded = true }
-                                        DropdownMenu(expanded, { expanded = false }) {
-                                            listOf(20, 25, 30).forEach { fps ->
-                                                DropdownMenuItem(text = { Text("$fps FPS") }, onClick = {
-                                                    service?.selectFps(fps)
-                                                    expanded = false
-                                                })
-                                            }
-                                        }
-                                    }
-                                    Text("本机 CarLife 画布帧率。投给仪表的尺寸与帧率由仪表协商决定。",
-                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                Group("更新") {
-                                    Setting(Icons.Outlined.Refresh, Blue, "自动检查更新", trailing = {
-                                        Switch(automatic, onCheckedChange = {
-                                            automatic = it
-                                            getSharedPreferences("android_updates", MODE_PRIVATE).edit()
-                                                .putBoolean("enabled", it).apply()
-                                        })
-                                    })
-                                }
-                                Group("支持") {
-                                    Setting(Icons.Outlined.Build, Indigo, "诊断与实验") { page = Page.DIAGNOSTICS }
-                                    Rule()
-                                    Setting(Icons.Outlined.Info, Blue, "关于", BuildConfig.VERSION_NAME) { page = Page.ABOUT }
-                                }
-                            }
-                            Page.ABOUT -> {
-                                Group {
-                                    Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(16.dp),
-                                        ) {
-                                            Image(painterResource(R.drawable.brand_mark), null,
-                                                Modifier.size(60.dp).clip(RoundedCornerShape(16.dp)))
-                                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                Text(Brand.NAME, style = MaterialTheme.typography.titleLarge,
-                                                    fontWeight = FontWeight.Bold)
-                                                Text("Android ${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}）",
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    style = MaterialTheme.typography.bodyMedium)
-                                            }
-                                        }
-                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .65f))
-                                        Text("在安卓手机上运行本机 CarLife，并把画面投送到本田车机或仪表。",
-                                            style = MaterialTheme.typography.bodyMedium)
-                                    }
-                                }
-                                Group("项目") {
-                                    Setting(Icons.Outlined.Share, Indigo, "GitHub 项目", external = true) { open(AndroidUpdates.REPO) }
-                                    Rule()
-                                    Setting(Icons.Outlined.Info, Indigo, "上游项目", "CarWithin", external = true) { open(Brand.UPSTREAM) }
-                                    Rule()
-                                    Setting(Icons.Outlined.Info, Indigo, "第三方许可") {
-                                        val text = listOf("CarNine-NOTICE.txt").joinToString("\n\n") { file ->
-                                            assets.open("licenses/$file").bufferedReader().use { it.readText() }
-                                        }
-                                        result = UpdateResult("第三方许可", text, url = "https://github.com/xiaolu5hao/CarNine-Ninebot/blob/main/LICENSE")
-                                    }
-                                }
-                                Group("更新") {
-                                    Setting(Icons.Outlined.Refresh, Blue, "检查更新", if (checking) "正在检查" else null,
-                                        enabled = !checking) { check(true) }
-                                    Rule()
-                                    Setting(Icons.Outlined.DateRange, Indigo, "版本记录") { page = Page.HISTORY }
-                                }
-                                Text("${Brand.NAME} ${BuildConfig.VERSION_NAME} · 基于 CarWithin 修改 · AGPL-3.0", Modifier.padding(horizontal = 8.dp),
-                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            Page.HISTORY -> History { release ->
-                                result = UpdateResult(release.name, release.notes.ifBlank { release.tag }, url = release.url)
-                            }
-                            Page.DIAGNOSTICS -> {
-                                Group("CarLife") {
-                                    Setting(Icons.AutoMirrored.Outlined.ArrowForward, Blue, "仅连接 CarLife", enabled = !state.carLifeRunning && service != null) {
-                                        service?.startCarLife()
-                                    }
-                                }
-                                Group("诊断") {
-                                    Setting(Icons.Outlined.Share, Indigo, "导出日志并分享", "文本文件",
-                                        enabled = service != null) { service?.exportDiagnostics() }
-                                    Rule()
-                                    Setting(Icons.Outlined.Refresh, Blue, "清除日志", enabled = service != null) {
-                                        service?.let { Diagnostics.clear(it) }
-                                        service?.record("日志已清除")
-                                    }
-                                    Rule()
-                                    Setting(Icons.Outlined.Close, Red, "清除学习尺寸", state.learned.ifBlank { "暂无记录" },
-                                        enabled = service != null) { service?.clearLearned() }
-                                }
-                                Group("连接日志") {
-                                    if (state.logs.isEmpty()) Text("暂无日志", Modifier.padding(16.dp))
-                                    else state.logs.forEach { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
-                                        style = MaterialTheme.typography.bodySmall) }
-                                }
-                            }
-                            Page.FULLSCREEN -> Unit
+                            Spacer(Modifier.height(12.dp))
                         }
                     }
                 }
             }
         }
-        result?.let { detail ->
+
+        install?.let { flow ->
             AlertDialog(
-                onDismissRequest = { result = null },
-                title = { Text(detail.title) },
+                onDismissRequest = { if (flow.file == null) install = null },
+                title = {
+                    Text(when {
+                        flow.error != null -> "下载失败"
+                        flow.file != null -> "准备安装"
+                        else -> "正在下载更新"
+                    })
+                },
                 text = {
-                    Column(Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        detail.update?.let { Text("Android ${it.version}（${it.build}）", fontWeight = FontWeight.Bold) }
-                        Text(detail.message)
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text("${Brand.NAME} ${flow.update.version}（${flow.update.build}）",
+                            fontWeight = FontWeight.SemiBold)
+                        when {
+                            flow.error != null -> Text(flow.error)
+                            flow.file != null -> {
+                                Text("文件已下载并校验 sha256。点「立即安装」覆盖安装，数据与设置都会保留。")
+                                Text("若系统提示，请允许 HondaDash 安装未知应用后再次点「立即安装」。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            else -> {
+                                LinearProgressIndicator(
+                                    progress = { if (flow.percent <= 0) 0f else flow.percent / 100f },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Text(
+                                    if (flow.percent < 0) "连接下载…" else "已下载 ${flow.percent}%",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
                     }
                 },
                 confirmButton = {
-                    val update = detail.update
                     when {
-                        update != null && update.build > BuildConfig.VERSION_CODE && update.minSdk <= Build.VERSION.SDK_INT ->
-                            TextButton(onClick = { result = null; open(update.download) }) { Text("下载 APK") }
-                        update != null -> TextButton(onClick = { result = null; open(update.release.url) }) { Text("发布详情") }
-                        detail.url != null -> TextButton(onClick = { result = null; open(detail.url) }) { Text("打开链接") }
-                        else -> TextButton(onClick = { result = null }) { Text("完成") }
+                        flow.error != null -> TextButton(onClick = { startDownload(flow.update) }) { Text("重试") }
+                        flow.file != null -> TextButton(onClick = {
+                            val file = flow.file
+                            if (UpdateInstaller.canInstall(this@MainActivity)) {
+                                UpdateInstaller.install(this@MainActivity, file)
+                                install = null
+                            } else {
+                                UpdateInstaller.requestInstallPermission(this@MainActivity)
+                            }
+                        }) { Text("立即安装") }
+                        else -> TextButton(onClick = { install = null }) { Text("取消") }
                     }
                 },
-                dismissButton = if (detail.update != null || detail.url != null) {
-                    { TextButton(onClick = { result = null }) { Text("关闭") } }
+                dismissButton = if (flow.error != null || flow.file != null) {
+                    { TextButton(onClick = { install = null }) { Text("关闭") } }
+                } else null,
+            )
+        }
+
+        detail?.let { shown ->
+            AlertDialog(
+                onDismissRequest = { detail = null },
+                title = { Text(shown.title) },
+                text = {
+                    Column(Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        shown.update?.let { Text("Android ${it.version}（${it.build}）", fontWeight = FontWeight.SemiBold) }
+                        Text(shown.message)
+                    }
+                },
+                confirmButton = {
+                    val update = shown.update
+                    when {
+                        update != null && update.build > BuildConfig.VERSION_CODE && update.minSdk <= Build.VERSION.SDK_INT ->
+                            TextButton(onClick = { detail = null; startDownload(update) }) { Text("下载并安装") }
+                        update != null -> TextButton(onClick = { detail = null; open(update.release.url) }) { Text("发布详情") }
+                        shown.url != null -> TextButton(onClick = { detail = null; open(shown.url) }) { Text("打开链接") }
+                        else -> TextButton(onClick = { detail = null }) { Text("完成") }
+                    }
+                },
+                dismissButton = if (shown.update != null || shown.url != null) {
+                    { TextButton(onClick = { detail = null }) { Text("关闭") } }
                 } else null,
             )
         }
     }
 
-    private data class UpdateResult(
-        val title: String,
-        val message: String,
-        val update: AndroidUpdates.Update? = null,
-        val url: String? = null,
-    )
+    // ------------------------------------------------------------------ 顶部与通用件
 
     @Composable
-    private fun History(show: (AndroidUpdates.Release) -> Unit) {
-        var items by remember { mutableStateOf<List<AndroidUpdates.Release>?>(null) }
-        var failed by remember { mutableStateOf(false) }
-        LaunchedEffect(Unit) {
-            try {
-                items = AndroidUpdates.history()
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                failed = true
+    private fun TopBar(page: Page, onSettings: () -> Unit) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (page == Page.HOME) {
+                Text(Brand.NAME, style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold, letterSpacing = (-0.2).sp)
+                Spacer(Modifier.width(10.dp))
+                Text("本田", style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+            } else {
+                Text(
+                    when (page) {
+                        Page.INSTRUMENT -> "仪表"
+                        Page.SETTINGS -> "设置"
+                        Page.LOGS -> "日志"
+                        Page.ABOUT -> "关于"
+                        Page.HOME -> ""
+                    },
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = { onBackPressedDispatcher.onBackPressed() }) { Text("返回") }
             }
-        }
-        Group {
-            when {
-                failed -> Text("加载失败，请稍后重试", Modifier.padding(16.dp))
-                items == null -> Text("正在读取 Android 发布…", Modifier.padding(16.dp))
-                items.orEmpty().isEmpty() -> Text("暂无 Android 发布记录", Modifier.padding(16.dp))
-                else -> items.orEmpty().forEachIndexed { index, release ->
-                    if (index > 0) Rule()
-                    Setting(Icons.Outlined.DateRange, Blue, release.name) { show(release) }
+            Spacer(Modifier.weight(1f))
+            if (page == Page.HOME) {
+                IconButton(onClick = onSettings) {
+                    Icon(Icons.Outlined.Settings, "设置", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            Rule()
-            Setting(Icons.Outlined.Share, Indigo, "在 GitHub 查看", external = true) { open(AndroidUpdates.REPO + "/releases") }
         }
     }
 
     @Composable
-    private fun Home(
-        service: ProjectionService, state: ProjectionState, showOutput: () -> Unit, fullScreen: () -> Unit, showLiveSurface: Boolean,
+    private fun Waiting() {
+        Card {
+            Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("正在启动投屏服务…", style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
+
+    @Composable
+    private fun Card(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+        Surface(
+            modifier = modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 0.dp,
+        ) { Column(Modifier.fillMaxWidth(), content = content) }
+    }
+
+    @Composable
+    private fun Section(text: String) {
+        Text(
+            text,
+            Modifier.padding(start = 4.dp, top = 4.dp),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+
+    @Composable
+    private fun Pill(text: String, color: UiColor) {
+        Surface(shape = CircleShape, color = color.copy(alpha = 0.12f)) {
+            Text(
+                text,
+                Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                style = MaterialTheme.typography.labelSmall,
+                color = color,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+    }
+
+    @Composable
+    private fun Item(
+        label: String,
+        detail: String? = null,
+        enabled: Boolean = true,
+        chevron: Boolean = true,
+        trailing: (@Composable () -> Unit)? = null,
+        onClick: (() -> Unit)? = null,
     ) {
-        Group {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.weight(1f)) {
-                        Text("本机 CarLife", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                        Text("OPPO Car+", color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall)
+        val modifier = if (onClick == null) Modifier else Modifier.clickable(enabled = enabled, onClick = onClick)
+        androidx.compose.foundation.layout.Row(
+            modifier.fillMaxWidth().heightIn(min = 54.dp).padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                label,
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (detail != null) {
+                Text(detail, style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.End)
+            }
+            if (trailing != null) trailing()
+            else if (onClick != null) {
+                Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null,
+                    tint = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.size(18.dp))
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ 首页
+
+    @Composable
+    private fun Home(
+        service: ProjectionService,
+        state: ProjectionState,
+        fullscreen: () -> Unit,
+        openInstrument: () -> Unit,
+    ) {
+        Card {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                androidx.compose.foundation.layout.Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Honda CarLife", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            if (state.carLifeRunning) state.source else "OPPO Car+ · 未启动",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                        )
                     }
-                    if (state.carLifeRunning) TextButton(onClick = fullScreen) { Text("全屏") }
+                    if (state.carLifeRunning) {
+                        Pill("运行中", MaterialTheme.colorScheme.primary)
+                    }
                 }
+                // 外框固定为仪表画布比例（本田 3:4），里面按 CarLife 实际画面比例等比居中，
+                // 这样开场和出画后卡片大小不变，也正好预览仪表上的黑边效果。
+                val videoRatio = state.width.toFloat() / state.height.coerceAtLeast(1)
+                val frameRatio = state.dashWidth.toFloat() / state.dashHeight.coerceAtLeast(1)
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val frameWidth = androidx.compose.ui.unit.min(maxWidth, 440.dp * frameRatio)
                 Box(
-                    Modifier.fillMaxWidth().aspectRatio(state.width.toFloat() / state.height)
-                        .clip(RoundedCornerShape(14.dp)).background(UiColor(0xFF080F24)),
+                    Modifier.width(frameWidth).aspectRatio(frameRatio).align(Alignment.Center)
+                        .clip(RoundedCornerShape(16.dp)).background(UiColor(0xFF0B0D12)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (state.carLifeRunning && showLiveSurface) {
-                        AndroidView(modifier = Modifier.fillMaxSize(), factory = { PreviewView(it, service) })
+                    if (state.carLifeRunning) {
+                        AndroidView(
+                            // 视频按自身比例等比放大到外框内，多出来的地方就是仪表上会看到的黑边
+                            modifier = if (videoRatio >= frameRatio) Modifier.fillMaxWidth().aspectRatio(videoRatio)
+                            else Modifier.fillMaxHeight().aspectRatio(videoRatio),
+                            factory = { PreviewView(it, service) },
+                        )
+                        TextButton(onClick = fullscreen, modifier = Modifier.align(Alignment.BottomEnd)) {
+                            Text("全屏", color = UiColor.White.copy(alpha = 0.9f))
+                        }
                     } else {
-                        Image(painterResource(R.drawable.brand_mark), null,
-                            Modifier.size(62.dp).clip(RoundedCornerShape(14.dp)))
+                        Column(horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Image(painterResource(R.drawable.brand_mark), null,
+                                Modifier.size(56.dp).clip(RoundedCornerShape(14.dp)))
+                            Text("点下方按钮开始", color = UiColor.White.copy(alpha = 0.45f),
+                                style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                 }
-                Text(state.source, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 Button(
                     onClick = {
                         if (state.carLifeRunning) service.stopCarLife()
                         else {
                             service.startCarLife(withInstrument = true)
-                            openCarPlus(this@MainActivity, service)
+                            openCarLife(this@MainActivity, service)
                         }
                     },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(12.dp),
-                ) { Text(if (state.carLifeRunning) "停止 CarLife" else "启动本机 CarLife") }
+                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                    shape = RoundedCornerShape(16.dp),
+                ) {
+                    Text(if (state.carLifeRunning) "停止 Honda CarLife" else "启动 Honda CarLife",
+                        style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                }
             }
         }
-        Group("输出") {
-            Setting(Icons.Outlined.Share, Indigo, "当前输出", state.model.title) { showOutput() }
-            if (state.carLifeRunning || state.connected || state.outputRunning) {
-                Rule()
-                val status = when {
-                    state.outputRunning -> "仪表投屏中"
-                    state.carLifeRunning -> state.output
-                    else -> "仪表已连接"
+
+        Card {
+            Item("仪表", if (state.connected) "已连接" else if (state.connecting) "连接中…" else "未连接") { openInstrument() }
+            if (state.connected) {
+                Separator()
+                Item(if (state.outputRunning) "停止投送" else "投送到仪表",
+                    if (state.outputRunning) state.output.substringBefore('\n') else null,
+                    enabled = state.carLifeRunning || state.outputRunning,
+                ) {
+                    if (state.outputRunning) service.pauseOutput() else service.startOutput(false)
                 }
-                Setting(ImageVector.vectorResource(R.drawable.ic_output_screen), Blue, status) { showOutput() }
             }
         }
     }
 
+    // ------------------------------------------------------------------ 仪表
+
     @Composable
-    private fun Output(service: ProjectionService, state: ProjectionState) {
-        var showModels by remember { mutableStateOf(false) }
-        Group("输出设置") {
+    private fun Instrument(service: ProjectionService, state: ProjectionState) {
+        Card {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                androidx.compose.foundation.layout.Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(HondaProfile.TITLE, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text(state.learned.ifBlank { "尺寸连接后自动学习" },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Pill(
+                        when {
+                            state.connected -> "已连接"
+                            state.connecting -> "连接中"
+                            else -> "未连接"
+                        },
+                        if (state.connected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Text(state.connection, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (state.connected || state.connecting) {
+                    OutlinedButton(onClick = service::disconnect,
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        shape = RoundedCornerShape(14.dp)) { Text("断开仪表") }
+                } else {
+                    Button(onClick = service::connectWifi,
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        shape = RoundedCornerShape(14.dp)) { Text("连接当前 Wi-Fi 上的仪表") }
+                }
+            }
+        }
+
+        Card {
+            Item("投送 CarLife", if (state.outputRunning && !state.testPattern) "进行中" else null,
+                enabled = state.connected && state.carLifeRunning && !state.outputRunning) { service.startOutput(false) }
+            Separator()
+            Item("动态测试图", if (state.outputRunning && state.testPattern) "进行中" else null,
+                enabled = state.connected && !state.outputRunning) { service.startOutput(true) }
+            if (state.outputRunning) {
+                Separator()
+                Item("停止投屏", null) { service.pauseOutput() }
+            }
+        }
+
+        Text(
+            "先在系统 Wi-Fi 里加入仪表热点，再回来点连接；仪表上打开手机互联/投屏页面即可。",
+            Modifier.padding(horizontal = 4.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+
+    // ------------------------------------------------------------------ 设置
+
+    @Composable
+    private fun Settings(
+        state: ProjectionState,
+        idle: Boolean,
+        automatic: Boolean,
+        onAutomatic: (Boolean) -> Unit,
+        service: ProjectionService?,
+        onLogs: () -> Unit,
+        onAbout: () -> Unit,
+        onCheck: () -> Unit,
+        checking: Boolean,
+    ) {
+        Section("画面")
+        Card {
+            var expanded by remember { mutableStateOf(false) }
             Box {
-                Setting(Icons.Outlined.Share, Indigo, "当前输出", state.model.title,
-                    enabled = !state.connected && !state.connecting) { showModels = true }
-                DropdownMenu(showModels, { showModels = false }) {
-                    InstrumentModel.entries.forEach { model ->
-                        DropdownMenuItem(text = { Text(model.title) }, onClick = {
-                            service.selectModel(model)
-                            showModels = false
+                Item("帧率", "${state.fps} FPS", enabled = idle) { expanded = true }
+                DropdownMenu(expanded, { expanded = false }) {
+                    listOf(20, 25, 30).forEach { fps ->
+                        DropdownMenuItem(text = { Text("$fps FPS") }, onClick = {
+                            service?.selectFps(fps)
+                            expanded = false
                         })
                     }
                 }
             }
-            Rule()
-            Setting(Icons.Outlined.Info, Indigo, "已学习尺寸", state.learned.ifBlank { "连接后自动学习" })
-            Rule()
-            Setting(Icons.Outlined.CheckCircle, Blue, state.connection)
-            if (!state.connected && !state.connecting) {
-                Rule()
-                Setting(Icons.Outlined.PlayArrow, Indigo, "连接当前 Wi-Fi 上的仪表",
-                    "先在系统设置加入仪表热点", onClick = service::connectWifi)
-            }
-            if (state.connected || state.connecting) {
-                Rule()
-                Setting(Icons.Outlined.Close, Red, "断开仪表", onClick = service::disconnect)
-            }
         }
-        Group("投屏") {
-            Text(state.output, Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium)
-            Rule()
-            if (state.outputRunning) {
-                Setting(ImageVector.vectorResource(R.drawable.ic_stop_screen), Red, "停止仪表投屏") { service.pauseOutput() }
-            } else {
-                Setting(Icons.Outlined.PlayArrow, Blue, "投送 CarLife", enabled = state.connected && state.carLifeRunning) {
-                    service.startOutput(false)
-                }
-                Rule()
-                Setting(ImageVector.vectorResource(R.drawable.ic_test_grid), Orange, "动态测试图", enabled = state.connected) { service.startOutput(true) }
-            }
+
+        Section("诊断")
+        Card {
+            Item("导出日志", "文本文件", enabled = service != null) { service?.exportDiagnostics() }
+            Separator()
+            Item("查看日志", state.logs.size.toString() + " 条") { onLogs() }
+            Separator()
+            Item("清除学习尺寸", state.learned.ifBlank { "暂无" }, enabled = service != null) { service?.clearLearned() }
         }
+
+        Section("更新")
+        Card {
+            Item("自动检查更新", trailing = { Switch(automatic, onCheckedChange = onAutomatic) })
+            Separator()
+            Item(if (checking) "正在检查…" else "检查更新", enabled = !checking) { onCheck() }
+        }
+
+        Section("关于")
+        Card {
+            Item("版本", BuildConfig.VERSION_NAME) { onAbout() }
+            Separator()
+            Item("GitHub 项目", "打开") { open(AndroidUpdates.REPO) }
+        }
+
         Text(
-            "本田仪表自己开热点：先在系统 Wi-Fi 里加入仪表热点（如 NWF125 的 SSID），再回到这里点\u300c连接当前 Wi-Fi 上的仪表\u300d，仪表上打开投屏页面即可。",
-            Modifier.padding(horizontal = 8.dp),
-            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+            "${Brand.NAME} · 基于 CarWithin 修改 · AGPL-3.0",
+            Modifier.padding(horizontal = 4.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 
-    private fun open(url: String) {
-        runCatching { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))) }
-            .onFailure { android.widget.Toast.makeText(this, "找不到可打开此链接的应用", android.widget.Toast.LENGTH_SHORT).show() }
+    // ------------------------------------------------------------------ 日志
+
+    @Composable
+    private fun Logs(state: ProjectionState, service: ProjectionService?) {
+        Card {
+            Item("导出为文件", "分享", enabled = service != null) { service?.exportDiagnostics() }
+            Separator()
+            Item("清除日志", null, enabled = service != null) {
+                service?.let { Diagnostics.clear(it) }
+                service?.record("日志已清除")
+            }
+        }
+        Card {
+            Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (state.logs.isEmpty()) {
+                    Text("暂无日志", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    state.logs.forEach {
+                        Text(it, style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
     }
 
+    // ------------------------------------------------------------------ 关于
 
-    override fun onDestroy() {
-        if (bound) unbindService(connection)
-        super.onDestroy()
+    @Composable
+    private fun About(service: ProjectionService?, show: (String, String, String?) -> Unit) {
+        Card {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                androidx.compose.foundation.layout.Row(verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Image(painterResource(R.drawable.brand_mark), null,
+                        Modifier.size(52.dp).clip(RoundedCornerShape(14.dp)))
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(Brand.NAME, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text("${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                Text("在安卓手机上运行本机 CarLife，把画面投送到本田仪表，并支持仪表触摸回传。",
+                    style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+        Card {
+            Item("上游项目", "CarWithin") { open(Brand.UPSTREAM) }
+            Separator()
+            Item("第三方许可", null) {
+                val text = runCatching {
+                    assets.open("licenses/CarNine-NOTICE.txt").bufferedReader().use { it.readText() }
+                }.getOrDefault("许可文件缺失")
+                show("第三方许可", text, "https://github.com/xiaolu5hao/CarNine-Ninebot/blob/main/LICENSE")
+            }
+        }
+        Text("Copyright © 2026 HondaDash · AGPL-3.0", Modifier.padding(horizontal = 4.dp),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+
+    @Composable
+    private fun Separator() {
+        HorizontalDivider(Modifier.padding(start = 20.dp, end = 20.dp),
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+    }
+
+    // ------------------------------------------------------------------ 动作
+
+    private fun open(url: String) {
+        runCatching { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))) }
+            .onFailure {
+                android.widget.Toast.makeText(this, "找不到可打开此链接的应用", android.widget.Toast.LENGTH_SHORT).show()
+            }
     }
 
     /**
-     * 打开本机车联界面。默认目标就是 OPPO Car+（`com.oplus.ocar`），
-     * 依次尝试「CarLife 活动 → Car+ 启动入口 → 百度 CarLife OPPO 版」，
-     * 并把实际命中的组件写进日志，方便判断这台手机到底装的是哪家组件。
+     * 打开本机车联界面。默认目标是 OPPO Car+（`com.oplus.ocar`），
+     * 依次尝试 CarLife 活动 → Car+ 启动入口 → 百度 CarLife OPPO 版，并记录命中的组件。
      */
-    private fun openCarPlus(activity: Activity, service: ProjectionService) {
+    private fun openCarLife(activity: Activity, service: ProjectionService) {
         val candidates = listOfNotNull(
             Intent().setComponent(ComponentName("com.oplus.ocar", "com.oplus.ocar.CarlifeActivity")),
             packageManager.getLaunchIntentForPackage("com.oplus.ocar"),
@@ -574,58 +780,7 @@ class MainActivity : ComponentActivity() {
                 return
             }
         }
-        service.record("未找到可打开的本机车联组件（默认 OPPO Car+），请从系统车联界面手动进入 CarLife")
-    }
-}
-
-
-private val Blue = UiColor(0xFF1575D4)
-private val Indigo = UiColor(0xFF5759D4)
-private val Orange = UiColor(0xFFAC5314)
-private val Red = UiColor(0xFFBE3854)
-
-@Composable
-private fun Group(title: String? = null, content: @Composable ColumnScope.() -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (title != null) Text(title, Modifier.padding(horizontal = 12.dp),
-            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface) {
-            Column(Modifier.fillMaxWidth(), content = content)
-        }
-    }
-}
-
-@Composable
-private fun Rule() = HorizontalDivider(Modifier.padding(start = 66.dp, end = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .65f))
-
-@Composable
-private fun Setting(
-    icon: ImageVector, accent: UiColor, label: String, detail: String? = null,
-    enabled: Boolean = true, external: Boolean = false, trailing: (@Composable () -> Unit)? = null, onClick: (() -> Unit)? = null,
-) {
-    val action = if (onClick == null) Modifier else Modifier.clickable(enabled = enabled, onClick = onClick)
-    Row(
-        Modifier.fillMaxWidth().then(action).heightIn(min = 62.dp)
-            .padding(horizontal = 16.dp, vertical = 11.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        val tileColor = if (enabled) accent else accent.copy(alpha = .48f)
-        Box(Modifier.size(36.dp).background(tileColor, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
-            Icon(icon, contentDescription = null, tint = UiColor.White, modifier = Modifier.size(22.dp))
-        }
-        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
-            color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
-        if (detail != null) Text(detail, style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (trailing != null) trailing()
-        else if (onClick != null && enabled) Icon(
-            if (external) ImageVector.vectorResource(R.drawable.ic_external_link)
-            else Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-            contentDescription = null,
-            tint = if (external) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(20.dp),
-        )
+        service.record("未找到可打开的车联组件（默认 OPPO Car+），请从系统车联界面手动进入 CarLife")
     }
 }
 

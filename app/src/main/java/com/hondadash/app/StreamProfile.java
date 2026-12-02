@@ -12,14 +12,12 @@ public record StreamProfile(int width, int height, int fps, int bitrate, int cap
 
     public enum Scale { FIT, CROP, STRETCH }
 
-    /** 五羊本田 NWF125：上报 480×638，实测显示缓冲约 432×528，回包限死 480×624。 */
-    public static StreamProfile wuyang() {
+    /**
+     * 本田仪表默认值：480×624（NWF125 实测安全上限，显示缓冲约 432×528，超过会黑屏）。
+     * 真正出画后会把仪表协商出的尺寸学习下来，下次自动套用（见 LearnedSizes）。
+     */
+    public static StreamProfile honda() {
         return new StreamProfile(480, 624, 30, 3_000_000, 480, 624, Scale.FIT);
-    }
-
-    /** 新大洲本田：尺寸未实测，回包跟随仪表上报（cap 为 0）。 */
-    public static StreamProfile sundiro() {
-        return new StreamProfile(480, 640, 30, 3_000_000, 0, 0, Scale.FIT);
     }
 
     public StreamProfile {

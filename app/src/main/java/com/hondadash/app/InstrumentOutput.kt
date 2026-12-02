@@ -7,15 +7,6 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 
-/** 只保留两款本田仪表。尺寸上限写在各自的 StreamProfile 里，换车型改那里即可。 */
-internal enum class InstrumentModel(val title: String, val profile: StreamProfile) {
-    /** 五羊本田（NWF125 等）：仪表上报 480×638，显示缓冲约 432×528，回包限死 480×624。 */
-    WUYANG_HONDA("五羊本田", StreamProfile.wuyang()),
-
-    /** 新大洲本田：尺寸未实测，回包跟随仪表上报（自动）。 */
-    SUNDIRO_HONDA("新大洲本田", StreamProfile.sundiro()),
-}
-
 /** The decoder owns its input bitmap. Copy once only for an active instrument output. */
 internal class VideoPreview {
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)

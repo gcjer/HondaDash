@@ -6,31 +6,22 @@ import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
 
-/** 两款本田预设、尺寸上限校验、排版与 AVC 级别。 */
+/** 本田预设、尺寸上限校验、排版与 AVC 级别。 */
 public class StreamProfileTest {
 
-    @Test public void twoHondaPresetsAreDistinct() {
-        StreamProfile wuyang = StreamProfile.wuyang();
-        StreamProfile sundiro = StreamProfile.sundiro();
-        assertEquals(480, wuyang.width());
-        assertEquals(624, wuyang.height());
-        assertEquals(480, wuyang.capWidth());
-        assertEquals(624, wuyang.capHeight());
-        // 新大洲不限制回包尺寸，跟随仪表上报
-        assertEquals(0, sundiro.capWidth());
-        assertEquals(0, sundiro.capHeight());
-        assertTrue(wuyang.label().contains("480×624"));
-        assertTrue(sundiro.label().contains("自动尺寸"));
-    }
-
-    @Test public void bothPresetsShareRateAndBitrateTargets() {
-        assertEquals(30, StreamProfile.wuyang().fps());
-        assertEquals(30, StreamProfile.sundiro().fps());
-        assertEquals(3_000_000, StreamProfile.wuyang().bitrate());
+    @Test public void hondaPresetCarriesSafeCap() {
+        StreamProfile honda = StreamProfile.honda();
+        assertEquals(480, honda.width());
+        assertEquals(624, honda.height());
+        assertEquals(480, honda.capWidth());
+        assertEquals(624, honda.capHeight());
+        assertEquals(30, honda.fps());
+        assertEquals(3_000_000, honda.bitrate());
+        assertTrue(honda.label().contains("480×624"));
     }
 
     @Test public void fitLetterboxesAndKeepsAspect() {
-        float[] rect = StreamProfile.wuyang().rect(848, 480);
+        float[] rect = StreamProfile.honda().rect(848, 480);
         // 848×480 横屏放进 480×624 竖屏画布：宽度铺满、上下各留一条黑边
         assertEquals(0f, rect[0], 0.01f);
         assertEquals(480f, rect[2], 0.01f);
@@ -41,8 +32,8 @@ public class StreamProfileTest {
     @Test public void cropFillsAndExtendsPastBounds() {
         StreamProfile crop = new StreamProfile(480, 624, 30, 3_000_000, 0, 0, StreamProfile.Scale.CROP);
         float[] rect = crop.rect(848, 480);
-        assertTrue(rect[0] < 0f);           // 左右被裁掉
-        assertEquals(624f, rect[3] - rect[1], 0.5f); // 高度铺满
+        assertTrue(rect[0] < 0f);
+        assertEquals(624f, rect[3] - rect[1], 0.5f);
     }
 
     @Test public void stretchUsesWholeCanvas() {
@@ -53,7 +44,7 @@ public class StreamProfileTest {
     @Test public void avcLevelAccountsForFrameRateAndMacroblockPadding() {
         assertEquals(30, StreamProfile.avcLevel(480, 624, 30));
         assertEquals(31, StreamProfile.avcLevel(1024, 480, 25)); // 1920 宏块，超出 Level 3
-        assertEquals(31, StreamProfile.avcLevel(1280, 720, 30));
+        assertEquals(31, StreamProfile.avcLevel(1280, 720, 30)); // 未超出 Level 3.1 的每秒宏块上限
         assertEquals(40, StreamProfile.avcLevel(1920, 1080, 30));
     }
 

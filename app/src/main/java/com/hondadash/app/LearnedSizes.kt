@@ -10,7 +10,7 @@ package com.hondadash.app
 internal object LearnedSizes {
     private const val PREFS = "pxc_learned"
 
-    data class Learned(val model: String, val huid: String, val name: String, val width: Int, val height: Int, val at: Long)
+    data class Learned(val huid: String, val name: String, val width: Int, val height: Int, val at: Long)
 
     /** 记录格式：宽x高，例如 480x624。 */
     fun format(width: Int, height: Int) = "${width}x$height"
@@ -41,31 +41,30 @@ internal object LearnedSizes {
         }.getOrDefault(base)
     }
 
-    fun remember(context: android.content.Context, model: String, huid: String, name: String, width: Int, height: Int) {
+    fun remember(context: android.content.Context, huid: String, name: String, width: Int, height: Int) {
         if (parse(format(width, height)) == null) return
         val label = if (name.isBlank() || name == "-") huid.take(12) else name
         context.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE).edit()
-            .putString(key(model, huid), format(width, height))
-            .putString("name.$model.$huid", label)
-            .putLong("at.$model.$huid", System.currentTimeMillis())
-            .putString("last.$model", "${format(width, height)}|$huid|$label")
+            .putString("size.$huid", format(width, height))
+            .putString("name.$huid", label)
+            .putLong("at.$huid", System.currentTimeMillis())
+            .putString("last", "${format(width, height)}|$huid|$label")
             .apply()
     }
 
-    /** 该型号最近一次成功出画的尺寸，用作下次的上限。 */
-    fun lookup(context: android.content.Context, model: String): Learned? {
+    /** 最近一次成功出画的尺寸，用作下次的上限。 */
+    fun lookup(context: android.content.Context): Learned? {
         val prefs = context.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
-        val raw = prefs.getString("last.$model", null) ?: return null
+        val raw = prefs.getString("last", null) ?: return null
         val parts = raw.split('|')
         val size = parse(parts.getOrNull(0)) ?: return null
         val huid = parts.getOrNull(1).orEmpty()
-        return Learned(model, huid, parts.getOrNull(2).orEmpty(), size.first, size.second,
-            prefs.getLong("at.$model.$huid", 0))
+        return Learned(huid, parts.getOrNull(2).orEmpty(), size.first, size.second,
+            prefs.getLong("at.$huid", 0))
     }
 
     fun clear(context: android.content.Context) {
         context.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE).edit().clear().apply()
     }
 
-    private fun key(model: String, huid: String) = "size.$model.$huid"
 }
