@@ -151,7 +151,7 @@ public final class MirrorSession {
             boolean partialKey = false;
             int submitted = 0, sent = 0;
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-            long began = SystemClock.elapsedRealtime(), nextFrame = began, nextSync = began + 1000;
+            long began = SystemClock.elapsedRealtime(), nextFrame = began, nextSync = began;
             long nextStats = began + 1000, lastStatsAt = began, lastSubmittedAt = -1, lastSent = 0;
 
             while (!stopped) {

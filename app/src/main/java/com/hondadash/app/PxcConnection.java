@@ -296,10 +296,10 @@ final class PxcConnection implements AutoCloseable {
         }
     }
 
-    /** 拉帧策略：先等 2.5 秒请求；等不到就改为主动推送（部分仪表只收不请求）。 */
+    /** 拉帧策略：先等 1.5 秒请求；等不到就改为主动推送（部分仪表只收不请求）。 */
     private void ensureSendMode() {
         if (pushMode || pullSeen) return;
-        if (!awaitFrameRequest(2_500)) {
+        if (!awaitFrameRequest(1_500)) {
             pushMode = true;
             listener.log(label + " 未收到逐帧拉取请求，改为主动推送（不再逐帧等待）");
         }
@@ -565,7 +565,8 @@ final class PxcConnection implements AutoCloseable {
             throw e;
         }
         framesSent++;
-        if (framesSent <= 5 || framesSent % 60 == 0) listener.log(label + " 第 " + framesSent + " 帧 " + annexB.length + " 字节已送");
+        if (framesSent <= 5 || framesSent % 30 == 0)
+            listener.log(label + " 第 " + framesSent + " 帧 " + annexB.length + " 字节已送" + (pushMode ? "（主动推送）" : ""));
         if (!reportedLearning) {
             // 只有真的出画了才学习尺寸：协商成功但没出画的比例可能是错的
             reportedLearning = true;
