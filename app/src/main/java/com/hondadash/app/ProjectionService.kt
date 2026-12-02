@@ -411,14 +411,14 @@ class ProjectionService : Service() {
         source = session
         autoOutput = withInstrument
         session.attach(previewSurface)
-        mutableState.update { it.copy(carLifeRunning = true, source = "等待本机车联连接") }
+        mutableState.update { it.copy(carLifeRunning = true, source = "在车联 App 里进入「无线连接」…") }
         receiver.execute {
             // 车联 App 没在监听时先把它拉起来：小米 CarWith / 荣耀车联 / vivo 智能车载 / OPPO Car+ / 百度 CarLife。
             if (CarLifeProbe.open().size < CarLifeProbe.PORTS.size) {
                 // 车联 App 由前台 Activity 拉起（Android 10+ 后台启动 Activity 会被拦），
                 // 这里只负责等它开始监听。
                 record("[SENDER] 等待 " + (CarLifeSource.primary(this)?.title ?: "车联 App") + " 开始监听…")
-                val open = waitForPorts(30, 300)
+                val open = waitForPorts(60, 500)
                 record("[SENDER] CarLife 端口：" + CarLifeProbe.describe(open)
                     + " · 监听者=" + CarLifeProbe.ownerLabel(this))
                 if (open.size < CarLifeProbe.PORTS.size) {
@@ -444,7 +444,7 @@ class ProjectionService : Service() {
             if (source === session && !session.hasPicture) {
                 finishSource(session, "等待 CarLife 首帧超时，请检查车联 App 版本和界面")
             }
-        }, 75_000)
+        }, 120_000)
     }
 
     private fun prepareInstrument() {

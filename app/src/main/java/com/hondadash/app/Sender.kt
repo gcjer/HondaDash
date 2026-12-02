@@ -56,10 +56,25 @@ internal object Launch {
 
     fun app(context: Context, pkg: String, size: Pair<Int, Int>?, log: (String) -> Unit): Boolean {
         val intent = runCatching { context.packageManager.getLaunchIntentForPackage(pkg) }.getOrNull()
-            ?: return false
-        intent.addFlags(FLAGS)
-        size?.let { putSize(intent, it.first, it.second) }
-        return start(context, intent, "$pkg（启动入口）", log)
+        if (intent != null) {
+            intent.addFlags(FLAGS)
+            size?.let { putSize(intent, it.first, it.second) }
+            return start(context, intent, "$pkg（启动入口）", log)
+        }
+        // 没有 launch intent 的系统 App：显式解析 MAIN/LAUNCHER，逐个尝试。
+        val launchables = runCatching {
+            context.packageManager.queryIntentActivities(
+                Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg), 0,
+            )
+        }.getOrDefault(emptyList())
+        if (launchables.isEmpty()) {
+            log("[SENDER] $pkg 没有可用的启动入口")
+            return false
+        }
+        for (info in launchables) {
+            if (component(context, pkg, info.activityInfo.name, size, log)) return true
+        }
+        return false
     }
 
     /** 没有已知入口时，按 Activity 名字打分挑一个最像「无线连接」的。 */
@@ -70,12 +85,12 @@ internal object Launch {
         val ranked = activities
             .filter { it.exported && it.name.isNotBlank() }
             .sortedByDescending { score(it.name) }
-            .take(6)
+            .take(12)
         for (activity in ranked) {
             if (component(context, pkg, activity.name, size, log)) return true
         }
-        val visible = activities.filter { it.exported }.map { it.name }
-        log("[SENDER] $pkg 可见的 exported Activity：" + (visible.take(12).joinToString(", ").ifBlank { "无" }))
+        val visible = activities.map { it.name + if (it.exported) "" else "(private)" }
+        log("[SENDER] $pkg 可见 Activity：" + (visible.take(40).joinToString(", ").ifBlank { "无" }))
         return app(context, pkg, size, log)
     }
 
@@ -129,12 +144,18 @@ internal object CarWithSender : Sender {
     override val brandKeys = listOf("xiaomi", "redmi", "poco")
     override val hint = "在小米 CarWith 里进入「CarLife → 无线连接」"
 
+    // HyperOS 上 CarLife*Activity 已不存在（实测报 Unable to find explicit activity class），
+    // UCarConnectInfoActivity 存在；其余 UCar* 是各版本可能的主页/连接页，失败会被忽略。
     private val entries = listOf(
+        "com.carwith.launcher.settings.phone.UCarConnectInfoActivity",
+        "com.carwith.launcher.settings.phone.UCarSettingsActivity",
+        "com.carwith.launcher.settings.phone.UCarMainActivity",
+        "com.carwith.launcher.settings.phone.UCarConnectActivity",
+        "com.carwith.launcher.settings.phone.UCarHomeActivity",
+        "com.carwith.launcher.settings.phone.UCarScreenSettingsActivity",
         "com.carwith.launcher.settings.phone.carlife.CarLifeWirelessConnectActivity",
         "com.carwith.launcher.settings.phone.carlife.CarLifeWlanConnectActivity",
         "com.carwith.launcher.settings.phone.carlife.CarLifeConnectActivity",
-        "com.carwith.launcher.settings.phone.UCarConnectInfoActivity",
-        "com.carwith.launcher.settings.phone.UCarScreenSettingsActivity",
     )
 
     override fun isInstalled(context: Context) = Launch.installed(context, packages.first())
@@ -145,6 +166,8 @@ internal object CarWithSender : Sender {
             log("[SENDER] 小米 CarWith（$pkg）未安装")
             return false
         }
+        // 先试车联 App 自己的启动入口（若有）：这是最不容易被 ROM 拦截/改名的主页。
+        if (Launch.app(context, pkg, size, log)) return true
         for (activity in entries) {
             if (Launch.component(context, pkg, activity, size, log)) return true
         }
