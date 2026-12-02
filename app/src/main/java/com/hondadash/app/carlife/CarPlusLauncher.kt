@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.os.Build
 
 /**
  * 拉起厂商车联/互联 App，七条通道由它自己监听，我们不 bind、不 hook。
@@ -294,7 +295,13 @@ object CarPlusLauncher {
     @JvmStatic
     fun version(ctx: Context, pkg: String): String = try {
         val pi = ctx.packageManager.getPackageInfo(pkg, 0)
-        pi.versionName + "(" + pi.longVersionCode + ")"
+        val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            pi.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            pi.versionCode.toLong()
+        }
+        pi.versionName + "(" + code + ")"
     } catch (e: PackageManager.NameNotFoundException) {
         "未安装"
     } catch (e: Throwable) {
