@@ -768,6 +768,31 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+            Separator()
+            var scaleMenu by remember { mutableStateOf(false) }
+            Box {
+                Item(
+                    "画面适配",
+                    when (state.scale) {
+                        StreamProfile.Scale.FIT -> "适应"
+                        StreamProfile.Scale.CROP -> "铺满"
+                        StreamProfile.Scale.STRETCH -> "拉伸"
+                    },
+                    enabled = !state.outputRunning,
+                ) { scaleMenu = true }
+                DropdownMenu(scaleMenu, { scaleMenu = false }) {
+                    listOf(
+                        StreamProfile.Scale.FIT to "适应（留黑边）",
+                        StreamProfile.Scale.CROP to "铺满（裁边）",
+                        StreamProfile.Scale.STRETCH to "拉伸（会变形）",
+                    ).forEach { (scale, title) ->
+                        DropdownMenuItem(text = { Text(title) }, onClick = {
+                            service?.selectScale(scale)
+                            scaleMenu = false
+                        })
+                    }
+                }
+            }
         }
 
         Section("诊断")

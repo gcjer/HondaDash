@@ -37,6 +37,7 @@ internal data class ProjectionState(
     val testPattern: Boolean = false,
     val fps: Int = 20,
     val learned: String = "",
+    val scale: StreamProfile.Scale = StreamProfile.Scale.FIT,
     val logs: List<String> = emptyList(),
 )
 
@@ -75,6 +76,11 @@ class ProjectionService : Service() {
                 dashWidth = HondaProfile.profile.width(),
                 dashHeight = HondaProfile.profile.height(),
                 learned = learnedLabel(),
+                scale = when (settings.getString("scale", StreamProfile.Scale.FIT.name)) {
+                    StreamProfile.Scale.CROP.name -> StreamProfile.Scale.CROP
+                    StreamProfile.Scale.STRETCH.name -> StreamProfile.Scale.STRETCH
+                    else -> StreamProfile.Scale.FIT
+                },
             )
         }
         getSystemService(NotificationManager::class.java)
@@ -143,8 +149,28 @@ class ProjectionService : Service() {
             it.width.toString() + "×" + it.height + (if (it.name.isBlank()) "" else " · " + it.name)
         }.orEmpty()
 
-    /** 尺寸完全自适应：直接用预设（码率/帧率/缩放），回包尺寸交由仪表协商。 */
-    private fun profileFor(): StreamProfile = HondaProfile.profile
+    /** 尺寸完全自适应：回包尺寸交由仪表协商；这里只决定「CarLife 画面怎么放进仪表画布」。 */
+    private fun profileFor(): StreamProfile {
+        val base = HondaProfile.profile
+        val scale = when (settings.getString("scale", StreamProfile.Scale.FIT.name)) {
+            StreamProfile.Scale.CROP.name -> StreamProfile.Scale.CROP
+            StreamProfile.Scale.STRETCH.name -> StreamProfile.Scale.STRETCH
+            else -> StreamProfile.Scale.FIT
+        }
+        return if (scale == base.scale()) base
+        else StreamProfile(base.width(), base.height(), base.fps(), base.bitrate(), 0, 0, scale)
+    }
+
+    internal fun selectScale(scale: StreamProfile.Scale) {
+        if (state.value.outputRunning) return
+        settings.edit().putString("scale", scale.name).apply()
+        mutableState.update { it.copy(scale = scale) }
+        record("画面适配：" + when (scale) {
+            StreamProfile.Scale.FIT -> "适应（留黑边，画面完整）"
+            StreamProfile.Scale.CROP -> "铺满（等比裁掉两侧/上下）"
+            StreamProfile.Scale.STRETCH -> "拉伸（填满但会变形）"
+        })
+    }
 
     internal fun clearLearned() {
         LearnedSizes.clear(this)
@@ -198,8 +224,12 @@ class ProjectionService : Service() {
         if (source != null) return
         if (state.value.testPattern) stopOutput()
         keepRunning()
-        val canvas = HondaProfile.profile
-        val session = CarLifeSession(canvas.width(), canvas.height(), state.value.fps)
+        // 向 CarLife 申请的画布优先用上一次学到的仪表尺寸（例如 480×638），
+        // 这样 CarLife 有机会按竖屏排版；拿不到学习值才用兜底 480×640。
+        val learned = LearnedSizes.lookup(this)
+        val canvasWidth = learned?.width ?: HondaProfile.profile.width()
+        val canvasHeight = learned?.height ?: HondaProfile.profile.height()
+        val session = CarLifeSession(canvasWidth, canvasHeight, state.value.fps)
         source = session
         autoOutput = withInstrument
         session.attach(previewSurface)
@@ -286,7 +316,16 @@ class ProjectionService : Service() {
         )
         output = session
         session.touchSink { action, x, y -> touch(action, x, y) }
-        if (!testPattern) source?.enableInstrument(true)
+        if (!testPattern) {
+            source?.enableInstrument(true)
+            record("画面：" + state.value.width + "×" + state.value.height + "（CarLife）→ 仪表 "
+                + state.value.dashWidth + "×" + state.value.dashHeight
+                + " · " + when (state.value.scale) {
+                    StreamProfile.Scale.FIT -> "适应"
+                    StreamProfile.Scale.CROP -> "铺满裁切"
+                    StreamProfile.Scale.STRETCH -> "拉伸"
+                })
+        }
         mutableState.update {
             it.copy(
                 outputRunning = true,
