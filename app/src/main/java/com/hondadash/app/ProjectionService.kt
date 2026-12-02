@@ -1,0 +1,714 @@
+package com.hondadash.app
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Intent
+import android.graphics.Bitmap
+import android.os.Binder
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.SystemClock
+import android.view.Surface
+import com.hondadash.app.vendor.carlife.CarLifeLink
+import com.hondadash.app.vendor.media.H264Decoder
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import java.util.concurrent.Executors
+
+internal data class ProjectionState(
+    val source: String = "CarLife 未连接",
+    val connection: String = "仪表未连接",
+    val output: String = "投屏未开始",
+    val connected: Boolean = false,
+    val connecting: Boolean = false,
+    val carLifeRunning: Boolean = false,
+    /** CarLife 画面（协商结果）。 */
+    val width: Int = 480,
+    val height: Int = 624,
+    /** 仪表画布（回包尺寸，默认 480×624，出画后按学习结果更新）。 */
+    val dashWidth: Int = 480,
+    val dashHeight: Int = 624,
+    val outputRunning: Boolean = false,
+    val testPattern: Boolean = false,
+    val fps: Int = 20,
+    val learned: String = "",
+    val scale: StreamProfile.Scale = StreamProfile.Scale.FIT,
+    /** 向 CarLife 申请的分辨率：AUTO = 车机分辨率，其它为固定值。 */
+    val carlifeCanvas: String = "AUTO",
+    /** 最近一次协商结果，例如「768×432（请求 480×640 被忽略）」。 */
+    val carLifeCanvasResult: String = "",
+    /** 仪表 IP：空 = 自动（当前 Wi-Fi 网关）。 */
+    val dashIp: String = "",
+
+    val logs: List<String> = emptyList(),
+)
+
+/**
+ * 前台服务：持有本机 CarLife 会话、仪表路由与投屏会话。
+ *
+ * <p>只有一条投屏路径——本田 PXC：仪表开热点、手机加入，会话自己监听 10920/10921/10922。
+ */
+class ProjectionService : Service() {
+    internal inner class LocalBinder : Binder() {
+        val service get() = this@ProjectionService
+    }
+
+    private val main = Handler(Looper.getMainLooper())
+    private val receiver = Executors.newSingleThreadExecutor()
+    private val sender = Executors.newSingleThreadExecutor()
+    private val mutableState = MutableStateFlow(ProjectionState())
+    internal val state = mutableState.asStateFlow()
+    private val preview = VideoPreview()
+    private var previewSurface: Surface? = null
+    private var route: Route? = null
+    private var source: CarLifeSession? = null
+    private var output: InstrumentOutput? = null
+    private var foreground = false
+    private var autoOutput = false
+    private val settings by lazy { getSharedPreferences("projection", MODE_PRIVATE) }
+
+    override fun onCreate() {
+        super.onCreate()
+        mutableState.update {
+            it.copy(
+                fps = settings.getInt("fps", 20).takeIf { fps -> fps in listOf(20, 25, 30) } ?: 20,
+                // 预览框和向 CarLife 申请的画布都用仪表的纵横比（本田常见 3:4 竖屏）
+                width = HondaProfile.profile.width(),
+                height = HondaProfile.profile.height(),
+                dashWidth = HondaProfile.profile.width(),
+                dashHeight = HondaProfile.profile.height(),
+                learned = learnedLabel(),
+                carlifeCanvas = settings.getString("carlife_canvas", "AUTO") ?: "AUTO",
+                dashIp = settings.getString("dash_ip", "") ?: "",
+                scale = when (settings.getString("scale", StreamProfile.Scale.FIT.name)) {
+                    StreamProfile.Scale.CROP.name -> StreamProfile.Scale.CROP
+                    StreamProfile.Scale.CROP_LEFT.name -> StreamProfile.Scale.CROP_LEFT
+                    StreamProfile.Scale.CROP_RIGHT.name -> StreamProfile.Scale.CROP_RIGHT
+                    else -> StreamProfile.Scale.FIT
+                },
+            )
+        }
+        getSystemService(NotificationManager::class.java)
+            .createNotificationChannel(NotificationChannel(CHANNEL, "投屏会话", NotificationManager.IMPORTANCE_LOW))
+    }
+
+    override fun onBind(intent: Intent): IBinder = LocalBinder()
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == STOP) {
+            stopOutput()
+            stopCarLife()
+        }
+        return START_NOT_STICKY
+    }
+
+    // ------------------------------------------------------------ 仪表路由
+
+    /**
+     * 本田仪表自己开热点、手机加入，所以不需要扫描：直接取当前 Wi-Fi 的本机 IPv4 与网关（.1）。
+     * 对应 iOS 端 PxcConnection.gateway(for:)。
+     */
+    internal fun connectWifi() {
+        if (state.value.connecting) return
+        record(WifiRoute.describe(this))
+        mutableState.update { it.copy(connecting = true, connection = "正在读取当前 Wi-Fi…") }
+        runCatching { WifiRoute.current(this) }
+            .onSuccess { base ->
+                val next = applyDashIp(base)
+                if (next == route) {
+                    mutableState.update { it.copy(connecting = false, connected = true, connection = "已连接 " + next.name()) }
+                    return@onSuccess
+                }
+                stopOutput()
+                route = next
+                record("仪表路由：" + next)
+                mutableState.update {
+                    it.copy(
+                        connected = true,
+                        connecting = false,
+                        connection = "已连接 " + next.name(),
+                        output = if (autoOutput) "等待连接仪表" else it.output,
+                    )
+                }
+                if (autoOutput) startOutput(false)
+            }
+            .onFailure { failure ->
+                record(failure.message ?: "无法使用当前 Wi-Fi")
+                mutableState.update {
+                    it.copy(connecting = false, connected = false, connection = failure.message ?: "无法使用当前 Wi-Fi")
+                }
+            }
+    }
+
+    /** 手填了仪表 IP 就用它替换网关地址。 */
+    private fun applyDashIp(base: Route): Route {
+        val ip = settings.getString("dash_ip", "")?.trim().orEmpty()
+        if (ip.isEmpty()) return base
+        val remote = runCatching { java.net.InetAddress.getByName(ip) as java.net.Inet4Address }.getOrNull() ?: run {
+            record("仪表 IP 无效：" + ip + "，仍用网关 " + base.remote().hostAddress)
+            return base
+        }
+        return Route(base.name(), base.iface(), base.local(), remote, base.network())
+    }
+
+    internal fun selectDashIp(ip: String) {
+        settings.edit().putString("dash_ip", ip).apply()
+        route = null
+        mutableState.update { it.copy(dashIp = ip, connected = false, connection = "仪表未连接") }
+        record(if (ip.isBlank()) "仪表 IP：自动（网关）" else "仪表 IP：$ip")
+    }
+
+    internal fun disconnect() {
+        stopOutput()
+        route = null
+        mutableState.update { it.copy(connected = false, connecting = false, connection = "仪表未连接", output = "投屏已停止") }
+        record("已断开仪表路由")
+        releaseForegroundIfIdle()
+    }
+
+    // ------------------------------------------------------------ 设置
+
+    private fun learnedLabel(): String =
+        LearnedSizes.lookup(this)?.let {
+            it.width.toString() + "×" + it.height + (if (it.name.isBlank()) "" else " · " + it.name)
+        }.orEmpty()
+
+    /** 尺寸完全自适应：回包尺寸交由仪表协商；这里只决定「CarLife 画面怎么放进仪表画布」。 */
+    private fun profileFor(): StreamProfile {
+        val base = HondaProfile.profile
+        val scale = when (settings.getString("scale", StreamProfile.Scale.FIT.name)) {
+            StreamProfile.Scale.CROP.name -> StreamProfile.Scale.CROP
+            StreamProfile.Scale.CROP_LEFT.name -> StreamProfile.Scale.CROP_LEFT
+            StreamProfile.Scale.CROP_RIGHT.name -> StreamProfile.Scale.CROP_RIGHT
+            else -> StreamProfile.Scale.FIT
+        }
+        return if (scale == base.scale()) base
+        else StreamProfile(base.width(), base.height(), base.fps(), base.bitrate(), 0, 0, scale)
+    }
+
+    internal fun selectCarLifeCanvas(value: String) {
+        if (source != null || output != null) return
+        settings.edit().putString("carlife_canvas", value).apply()
+        mutableState.update { it.copy(carlifeCanvas = value) }
+        record(
+            if (value == "AUTO") "画面源分辨率：自动（请求车机分辨率）"
+            else "画面源分辨率：固定 $value（仪表侧仍按车机分辨率输出）",
+        )
+    }
+
+    internal fun selectScale(scale: StreamProfile.Scale) {
+        if (state.value.outputRunning) return
+        settings.edit().putString("scale", scale.name).apply()
+        mutableState.update { it.copy(scale = scale) }
+        record("画面填充：" + when (scale) {
+            StreamProfile.Scale.FIT -> "适应（留黑边，画面完整）"
+            StreamProfile.Scale.CROP -> "铺满居中（两侧都裁一点）"
+            StreamProfile.Scale.CROP_RIGHT -> "铺满偏右（保留导航地图）"
+            StreamProfile.Scale.CROP_LEFT -> "铺满偏左（保留媒体卡）"
+            else -> "其它"
+        })
+    }
+
+    internal fun clearLearned() {
+        LearnedSizes.clear(this)
+        mutableState.update {
+            it.copy(learned = learnedLabel(),
+                dashWidth = HondaProfile.profile.width(),
+                dashHeight = HondaProfile.profile.height())
+        }
+        record("已清除仪表尺寸记忆，下次连接重新学习")
+    }
+
+    /** 清空日志：文件 + 内存列表 + 历史导出文件，全都清掉，然后留一条"已清空"。 */
+    /**
+     * 无需车机即可验证：带尺寸启动车联 App → 等端口就绪 → 协商一次画布，看回包是不是车机尺寸。
+     * 用来判断「启动时携带尺寸」这条 Intent 路径有没有被 Car+ 接受。
+     */
+    internal fun testSourceResolution() {
+        if (source != null) {
+            record("请先停止 CarLife 会话再测试")
+            return
+        }
+        val learned = LearnedSizes.lookup(this)
+        val size = learned?.let { it.width to it.height }
+            ?: (state.value.dashWidth to state.value.dashHeight)
+        if (learned == null) {
+            record("还没有车机尺寸，本次按兜底 " + size.first + "×" + size.second + " 测试（够用来验证启动参数是否生效）")
+        }
+        record("测试画面源分辨率" + (size?.let { "（目标 ${it.first}×${it.second}）" } ?: ""))
+        receiver.execute {
+            if (CarLifeProbe.open().size < CarLifeProbe.PORTS.size) {
+                record("端口未就绪，带尺寸启动车联 App…")
+                val launched = CarLifeSource.launchAny(applicationContext, size)
+                record(if (launched == null) "未检测到可启动的车联 App"
+                else "已启动：" + launched.component?.flattenToShortString())
+                repeat(12) {
+                    Thread.sleep(800)
+                    if (CarLifeProbe.open().size == CarLifeProbe.PORTS.size) return@repeat
+                }
+            }
+            val open = CarLifeProbe.open()
+            record("CarLife 端口：" + CarLifeProbe.describe(open))
+            if (open.size < CarLifeProbe.PORTS.size) {
+                record("车联 App 还没开始监听：请手动打开它并进到「车机互联 / 无线连接」界面，再点一次")
+                return@execute
+            }
+            CanvasNegotiation.probe(this, size) { line -> record(line) }
+            record("测试结束：若上面回包等于目标尺寸，说明启动参数被接受；否则只能在该 App 设置里手填")
+        }
+    }
+
+    /** 在同一个会话里把「尺寸 × DPI」组合试完，找 CarLife 真正接受的画布。 */
+    internal fun probeCanvasNegotiation() {
+        if (source != null) {
+            record("请先停止 CarLife 会话再探测（会占用 CarLife 的连接）")
+            return
+        }
+        record("开始协商画面源画布（需要车联 App 已在监听，约 30~60 秒）")
+        receiver.execute {
+            val dash = LearnedSizes.lookup(this)?.let { it.width to it.height }
+            runCatching { CanvasNegotiation.probe(this, dash) { line -> record(line) } }
+                .onFailure { record("画布协商失败：" + (it.message ?: it.javaClass.simpleName)) }
+            record("画布协商结束")
+        }
+    }
+
+    internal fun clearLogs() {
+        Diagnostics.clear(this)
+        mutableState.update { it.copy(logs = emptyList()) }
+        record("日志已清空")
+    }
+
+    internal fun exportDiagnostics() {
+        receiver.execute {
+            runCatching { Diagnostics.export(this) { diagnosticsText() } }
+                .onSuccess { file ->
+                    record("诊断日志已导出：" + file.name + "（" + file.length() / 1024 + " KiB）")
+                    main.post {
+                        runCatching { Diagnostics.share(applicationContext, file) }
+                            .onFailure { record("分享失败：" + (it.message ?: it.javaClass.simpleName)) }
+                    }
+                }
+                .onFailure { record("导出失败：" + (it.message ?: it.javaClass.simpleName)) }
+        }
+    }
+
+    /** 导出文件头部用的状态快照。 */
+    internal fun diagnosticsText(): String = buildString {
+        val current = state.value
+        val active = route
+        appendLine("输出: 本田 · " + HondaProfile.profile.label())
+        appendLine("已学习尺寸: " + current.learned.ifBlank { "无" })
+        appendLine("CarLife: " + (if (current.carLifeRunning) "运行中" else "未运行") + " · " + current.source)
+        appendLine("CarLife 画布: " + current.width + "x" + current.height + " · 目标帧率 " + current.fps)
+        appendLine("仪表路由: " + (active?.let { it.iface() + " " + it.local().hostAddress + " → " + it.remote().hostAddress } ?: "未连接")
+            + " · " + current.connection)
+        appendLine("投屏: " + current.output + " · 运行=" + current.outputRunning + " · 测试图=" + current.testPattern)
+        appendLine("CarLife 端口: " + CarLifeProbe.describe() + " · 监听者=" + CarLifeProbe.ownerLabel(this@ProjectionService))
+        appendLine(CarLinkEcosystem.report(this@ProjectionService).prependIndent(""))
+        appendLine("CarLife 组件: " + CarLifeSource.installed(this@ProjectionService).joinToString("、") { it.title + "(" + it.packageName + ")" }
+            .ifBlank { "未检测到" })
+    }
+
+    internal fun selectFps(fps: Int) {
+        if (source != null || output != null || fps !in listOf(20, 25, 30)) return
+        mutableState.update { it.copy(fps = fps) }
+        settings.edit().putInt("fps", fps).apply()
+    }
+
+    // ------------------------------------------------------------ CarLife
+
+    internal fun startCarLife(withInstrument: Boolean = false) {
+        if (source != null) return
+        if (state.value.testPattern) stopOutput()
+        keepRunning()
+        // 向 CarLife 申请「车机分辨率」：把它填进 Car+ → 智慧车载 → 自定义分辨率，
+        // CarLife 就会按这个比例重排 UI。没有学习值时用预设兜底。
+        val learned = LearnedSizes.lookup(this)
+        val requested = settings.getString("carlife_canvas", "AUTO") ?: "AUTO"
+        val canvasWidth: Int
+        val canvasHeight: Int
+        if (requested != "AUTO") {
+            val parts = requested.split('x')
+            canvasWidth = parts.getOrNull(0)?.toIntOrNull() ?: 848
+            canvasHeight = parts.getOrNull(1)?.toIntOrNull() ?: 480
+        } else {
+            canvasWidth = (learned?.width ?: HondaProfile.profile.width()) and 1.inv()
+            canvasHeight = (learned?.height ?: HondaProfile.profile.height()) and 1.inv()
+        }
+        record("向画面源发送端申请画布 ${canvasWidth}×${canvasHeight}"
+            + "（OPPO Car+：在该值的「智慧车载 → 自定义分辨率」里填同一个数；百度 CarLife 仅支持预设）")
+        val session = CarLifeSession(canvasWidth, canvasHeight, canvasWidth, canvasHeight, state.value.fps)
+        source = session
+        autoOutput = withInstrument
+        session.attach(previewSurface)
+        mutableState.update { it.copy(carLifeRunning = true, source = "等待 Car+ 的本机 CarLife 连接") }
+        receiver.execute { session.link.connect(45_000) }
+        if (autoOutput) prepareInstrument()
+        main.postDelayed({
+            if (source === session && !session.hasPicture) {
+                receiver.execute { session.link.requestKeyframe() }
+            }
+        }, 50_000)
+        main.postDelayed({
+            if (source === session && !session.hasPicture) {
+                finishSource(session, "等待 CarLife 首帧超时，请检查 Car+ 版本和车联界面")
+            }
+        }, 75_000)
+    }
+
+    private fun prepareInstrument() {
+        if (route != null) {
+            startOutput(false)
+            return
+        }
+        mutableState.update { it.copy(output = if (state.value.connecting) "等待连接仪表" else "正在连接仪表热点") }
+        record("CarLife 自动输出 · 使用当前 Wi-Fi 仪表热点")
+        if (!state.value.connecting) connectWifi()
+    }
+
+    internal fun stopCarLife() {
+        source?.let { finishSource(it, "CarLife 已停止") }
+    }
+
+    private fun finishSource(session: CarLifeSession, message: String) {
+        if (source !== session) return
+        source = null
+        autoOutput = false
+        if (!state.value.testPattern) {
+            stopOutput()
+            mutableState.update { it.copy(output = "投屏已停止") }
+        }
+        session.close()
+        mutableState.update { it.copy(carLifeRunning = false, source = message) }
+        record(message)
+        releaseForegroundIfIdle()
+    }
+
+    // ------------------------------------------------------------ 投屏
+
+    internal fun startOutput(testPattern: Boolean) {
+        val target = route ?: return
+        if ((!testPattern && source == null) || output != null) return
+        keepRunning()
+        lateinit var session: InstrumentOutput
+        var failed: String? = null
+        session = InstrumentOutput(
+            this, target, profileFor(), if (testPattern) null else preview,
+            onStatus = { status ->
+                main.post {
+                    if (output === session) mutableState.update { it.copy(output = status) }
+                }
+            },
+            onLog = { message ->
+                main.post {
+                    if (output === session) {
+                        if (message.contains("失败")) failed = message
+                        record(message)
+                    }
+                }
+            },
+            onFinished = {
+                main.post {
+                    if (output === session) stopOutput(failed ?: "仪表投屏会话已结束")
+                }
+            },
+            onNegotiated = { width, height ->
+                main.post {
+                    mutableState.update { it.copy(dashWidth = width, dashHeight = height) }
+                    LearnedSizes.remember(this, "", "", width, height)
+                    mutableState.update { it.copy(learned = learnedLabel()) }
+                    record("车机要求画布 " + width + "×" + height + "（已记住）")
+                }
+            },
+            onLearned = { width, height, huid, name ->
+                main.post {
+                    LearnedSizes.remember(this, huid, name, width, height)
+                    mutableState.update {
+                        it.copy(learned = learnedLabel(), dashWidth = width, dashHeight = height)
+                    }
+                    record("已学习仪表尺寸：" + width + "×" + height + (if (name.isBlank()) "" else " · " + name))
+                }
+            },
+        )
+        output = session
+        session.touchSink { action, x, y -> touch(action, x, y) }
+        if (!testPattern) {
+            source?.enableInstrument(true)
+            record("画面：" + state.value.width + "×" + state.value.height + "（CarLife）→ 仪表 "
+                + state.value.dashWidth + "×" + state.value.dashHeight
+                + " · " + when (state.value.scale) {
+                    StreamProfile.Scale.FIT -> "适应"
+                    StreamProfile.Scale.CROP -> "铺满居中"
+                    StreamProfile.Scale.CROP_RIGHT -> "铺满偏右"
+                    StreamProfile.Scale.CROP_LEFT -> "铺满偏左"
+                    else -> "其它"
+                })
+        }
+        mutableState.update {
+            it.copy(
+                outputRunning = true,
+                testPattern = testPattern,
+                output = if (testPattern) "正在发送动态测试图" else "等待 CarLife 画面",
+            )
+        }
+        sender.execute { session.run() }
+    }
+
+    internal fun pauseOutput() {
+        autoOutput = false
+        stopOutput()
+    }
+
+    private fun stopOutput(message: String = "投屏已停止") {
+        val session = output ?: return
+        output = null
+        session.stop()
+        source?.enableInstrument(false)
+        mutableState.update { it.copy(outputRunning = false, testPattern = false, output = message) }
+        releaseForegroundIfIdle()
+    }
+
+    // ------------------------------------------------------------ 预览与触控
+
+    internal fun attachPreview(surface: Surface) {
+        previewSurface = surface
+        source?.let { session ->
+            session.attach(surface)
+            receiver.execute { session.requestFrame() }
+        }
+    }
+
+    internal fun detachPreview(surface: Surface) {
+        if (previewSurface !== surface) return
+        previewSurface = null
+        source?.attach(null)
+    }
+
+    internal fun touch(action: Int, x: Float, y: Float): Boolean {
+        val session = source ?: return false
+        val width = session.link.canvasWidth
+        val height = session.link.canvasHeight
+        if (!session.hasPicture || width <= 0 || height <= 0) return false
+        return session.link.touch(action, (x * width).toInt(), (y * height).toInt())
+    }
+
+    internal fun record(message: String) {
+        if (message.isBlank()) return
+        android.util.Log.i(Brand.LOG_TAG, message)
+        Diagnostics.append(this, message)
+        mutableState.update { it.copy(logs = (listOf(message) + it.logs).take(30)) }
+    }
+
+    // ------------------------------------------------------------ 前台通知
+
+    private fun keepRunning() {
+        if (foreground) return
+        startService(Intent(this, ProjectionService::class.java))
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val stop = PendingIntent.getService(this, 0, Intent(this, ProjectionService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
+        val notification = Notification.Builder(this, CHANNEL)
+            .setSmallIcon(android.R.drawable.ic_menu_slideshow)
+            .setContentTitle(Brand.NAME)
+            .setContentText(Brand.TAGLINE + " · 会话运行中")
+            .setContentIntent(open)
+            .setOngoing(true)
+            .addAction(Notification.Action.Builder(null, "停止", stop).build())
+            .build()
+        startForeground(1, notification)
+        foreground = true
+    }
+
+    private fun releaseForegroundIfIdle() {
+        if (source == null && output == null && foreground) {
+            foreground = false
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
+    }
+
+    override fun onDestroy() {
+        output?.stop()
+        output = null
+        val session = source
+        source = null
+        session?.close()
+        receiver.shutdownNow()
+        sender.shutdown()
+        main.removeCallbacksAndMessages(null)
+        super.onDestroy()
+    }
+
+    // ------------------------------------------------------------ 本机 CarLife 会话
+
+    private inner class CarLifeSession(
+        private val requestedWidth: Int,
+        private val requestedHeight: Int,
+        canvasWidth: Int,
+        canvasHeight: Int,
+        fps: Int,
+    ) : CarLifeLink.Callback, H264Decoder.Listener {
+        val link = CarLifeLink(this, canvasWidth, canvasHeight, fps)
+        private val surfaceDecoder = SurfaceAvcDecoder(main)
+        private var instrumentDecoder: H264Decoder? = null
+        private var instrumentWaitingForKey = false
+        private var sps: ByteArray? = null
+        private var pps: ByteArray? = null
+        private var received = 0L
+        private var lastReceived = 0L
+        private var lastRendered = 0L
+        private var lastRequested = 0L
+        private var width = canvasWidth
+        private var height = canvasHeight
+        private var lastPts = 0L
+        private var lastReport = 0L
+        private var closed = false
+        @Volatile var hasPicture = false
+            private set
+
+        override fun onState(message: String) = dispatch {
+            mutableState.update { it.copy(source = message) }
+            record(message)
+        }
+
+        @Synchronized
+        override fun onVideoInit(width: Int, height: Int, fps: Int) {
+            if (width !in 16..3840 || height !in 16..2160) {
+                dispatch { finishSource(this, "收到不支持的 CarLife 画布 " + width + "×" + height) }
+                return
+            }
+            this.width = width
+            this.height = height
+            dispatch { mutableState.update { it.copy(width = width, height = height) } }
+            if (height > 0) settings.edit().putFloat("carlife_aspect", width.toFloat() / height).apply()
+            val accepted = width == requestedWidth && height == requestedHeight
+            val result = if (accepted) {
+                "已接受 " + width + "×" + height
+            } else {
+                width.toString() + "×" + height + "（请求 " + requestedWidth + "×" + requestedHeight + " 被忽略）"
+            }
+            dispatch { mutableState.update { it.copy(carLifeCanvasResult = result) } }
+            val dash = LearnedSizes.lookup(this@ProjectionService)
+            val mismatch = dash != null && (width != dash.width || height != dash.height)
+            onState("画面源已协商 " + width + "×" + height + " · " + fps + " FPS，等待画面"
+                + if (mismatch) "（与车机 " + dash.width + "×" + dash.height + " 不一致：去 Car+ → 智慧车载 → 自定义分辨率 填 "
+                    + dash.width + "×" + dash.height + "，即可满屏无黑边）" else "")
+        }
+
+        @Synchronized
+        override fun onVideoFrame(data: ByteArray, timestampSec: Long) {
+            if (closed) return
+            try {
+                val bytes = Avc.annexB(data)
+                lastPts = maxOf(lastPts + 1, SystemClock.elapsedRealtimeNanos() / 1000)
+                received++
+                val key = Avc.hasNal(bytes, 5)
+                sps = Avc.parameterSet(bytes, 7) ?: sps
+                pps = Avc.parameterSet(bytes, 8) ?: pps
+                if (key && sps != null && pps != null && !hasPicture) {
+                    hasPicture = true
+                    dispatch { record("CarLife 已接收首个完整关键帧") }
+                }
+                surfaceDecoder.feed(bytes, key, sps, pps, lastPts, width, height)
+                feedInstrument(bytes, key)
+                report()
+            } catch (error: Exception) {
+                dispatch { finishSource(this, "CarLife 视频格式异常 · " + error.message) }
+            }
+        }
+
+        override fun onClosed(reason: String) = dispatch { finishSource(this, reason) }
+        override fun onDecoderReady(width: Int, height: Int) = Unit
+        override fun onDecoderError(message: String) = dispatch {
+            stopOutput("仪表转码失败 · " + message)
+            record(message)
+        }
+
+        override fun onBitmap(bitmap: Bitmap) = preview.update(bitmap)
+        override fun onFrameRendered(totalFrames: Long, luminance: Int) = Unit
+
+        @Synchronized
+        fun attach(surface: Surface?) {
+            if (!closed) surfaceDecoder.attach(surface)
+        }
+
+        fun requestFrame() {
+            if (!link.isClosed) link.requestKeyframe()
+        }
+
+        @Synchronized
+        fun enableInstrument(enabled: Boolean) {
+            instrumentDecoder?.release()
+            instrumentDecoder = if (enabled) H264Decoder(this) else null
+            instrumentWaitingForKey = enabled
+            preview.clear()
+            if (enabled) receiver.execute { requestFrame() }
+        }
+
+        private fun feedInstrument(bytes: ByteArray, key: Boolean) {
+            val decoder = instrumentDecoder ?: return
+            var frame = bytes
+            if (instrumentWaitingForKey) {
+                if (!key) return
+                val serial = sps ?: return
+                val picture = pps ?: return
+                frame = Avc.join(Avc.join(serial, picture), bytes)
+                instrumentWaitingForKey = false
+            }
+            decoder.feed(frame, 0, frame.size, lastPts, width, height)
+        }
+
+        private fun report() {
+            val now = SystemClock.elapsedRealtime()
+            if (lastReport == 0L) {
+                lastReport = now
+                return
+            }
+            val duration = now - lastReport
+            if (duration < 1000) return
+            val rendered = surfaceDecoder.framesRendered
+            val actualWidth = surfaceDecoder.width.takeIf { it > 0 } ?: width
+            val actualHeight = surfaceDecoder.height.takeIf { it > 0 } ?: height
+            val description = String.format(
+                java.util.Locale.ROOT,
+                "源画面 %d×%d · 接收 %.1f / 预览 %.1f FPS",
+                actualWidth, actualHeight,
+                (received - lastReceived) * 1000.0 / duration,
+                (rendered - lastRendered) * 1000.0 / duration,
+            )
+            lastReport = now
+            lastReceived = received
+            lastRendered = rendered
+            android.util.Log.i(Brand.LOG_TAG + "Preview", description + " · 解码输入丢帧 " + surfaceDecoder.dropped)
+            dispatch { mutableState.update { it.copy(source = description, width = actualWidth, height = actualHeight) } }
+            if (surfaceDecoder.needsKeyFrame && now - lastRequested >= 3000) {
+                lastRequested = now
+                receiver.execute { requestFrame() }
+            }
+        }
+
+        private fun dispatch(block: () -> Unit) {
+            main.post { if (source === this) block() }
+        }
+
+        @Synchronized
+        fun close() {
+            closed = true
+            link.stop()
+            surfaceDecoder.closeCodec()
+            instrumentDecoder?.release()
+            instrumentDecoder = null
+            preview.clear()
+        }
+    }
+
+    companion object {
+        private const val CHANNEL = "projection"
+        private const val STOP = "com.hondadash.app.STOP_PROJECTION"
+    }
+}
