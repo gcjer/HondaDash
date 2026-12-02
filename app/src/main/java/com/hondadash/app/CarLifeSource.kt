@@ -26,11 +26,29 @@ internal object CarLifeSource {
 
     fun installed(context: Context): List<Component> = CANDIDATES.filter { present(context, it.packageName) }
 
-    fun primary(context: Context): Component? = installed(context).firstOrNull()
+    fun primary(context: Context): Component? = selected(context) ?: installed(context).firstOrNull()
 
-    /** 首页副标题用：装了什么显示什么。 */
+    /** 用户手动选的来源（设置 → 车联来源）；没选或已卸载则返回 null。 */
+    fun selected(context: Context): Component? {
+        val packageName = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(SOURCE, null) ?: return null
+        return installed(context).firstOrNull { it.packageName == packageName }
+    }
+
+    fun remember(context: Context, component: Component?) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(SOURCE, component?.packageName).apply()
+    }
+
+    private const val PREFS = "carlife_source"
+    private const val SOURCE = "package"
+
+    /** 首页副标题用：显示当前会用的那个来源。 */
     fun describe(context: Context): String =
         primary(context)?.let { it.title } ?: "未检测到车联组件"
+
+    /** 当前来源是否由用户指定（而不是自动挑第一个）。 */
+    fun manual(context: Context): Boolean = selected(context) != null
 
     fun launch(context: Context, component: Component): Intent? {
         val direct = component.activity?.let { Intent().setComponent(android.content.ComponentName(component.packageName, it)) }

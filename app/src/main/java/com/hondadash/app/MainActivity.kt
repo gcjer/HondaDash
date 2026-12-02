@@ -799,6 +799,34 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        Section("车联")
+        Card {
+            var sourceMenu by remember { mutableStateOf(false) }
+            Box {
+                Item("车联来源", CarLifeSource.describe(this@MainActivity), enabled = !state.carLifeRunning) { sourceMenu = true }
+                DropdownMenu(sourceMenu, { sourceMenu = false }) {
+                    DropdownMenuItem(text = { Text("自动（优先 Car+）") }, onClick = {
+                        CarLifeSource.remember(this@MainActivity, null)
+                        sourceMenu = false
+                    })
+                    CarLifeSource.installed(this@MainActivity).forEach { component ->
+                        DropdownMenuItem(text = { Text(component.title) }, onClick = {
+                            CarLifeSource.remember(this@MainActivity, component)
+                            sourceMenu = false
+                        })
+                    }
+                }
+            }
+            Separator()
+            Text(
+                "OPPO Car+ 由它自己决定 CarLife 画布（实测 768×432，不受我们请求影响）；" +
+                    "换用「百度 CarLife」直接启动，更可能按车机尺寸重排 UI。",
+                Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
         Section("诊断")
         Card {
             Item("导出日志", "文本文件", enabled = service != null) { service?.exportDiagnostics() }
@@ -937,8 +965,10 @@ class MainActivity : ComponentActivity() {
      */
     private fun openCarLife(activity: Activity, service: ProjectionService) {
         val known = CarLifeSource.installed(this)
-        service.record("车联组件：" + (known.joinToString("、") { it.title }.ifBlank { "未检测到" }))
-        val opened = CarLifeSource.launchAny(this)
+        val chosen = CarLifeSource.primary(this)
+        service.record("车联组件：" + (known.joinToString("、") { it.title }.ifBlank { "未检测到" })
+            + " · 本次使用：" + (chosen?.title ?: "无"))
+        val opened = chosen?.let { CarLifeSource.launch(this, it) }
         if (opened == null) {
             service.record("没有可打开的车联组件；本应用按 OPPO Car+ 协议实现，其他厂商需另行适配")
             android.widget.Toast.makeText(this, "未检测到可用的车联组件（需要 OPPO Car+）", android.widget.Toast.LENGTH_LONG).show()
