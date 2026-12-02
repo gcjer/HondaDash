@@ -63,6 +63,24 @@ public final class WifiRoute {
         throw new IllegalStateException("没有可用的 Wi-Fi：请先在系统设置里加入仪表热点再回到本应用");
     }
 
+    /** 当前默认网络的描述，仅用于日志排查（VPN、移动数据抢占默认路由时看得出来）。 */
+    public static String describe(Context context) {
+        ConnectivityManager manager = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+        if (manager == null) return "无 ConnectivityManager";
+        Network active = manager.getActiveNetwork();
+        if (active == null) return "默认网络：无";
+        android.net.NetworkCapabilities capabilities = manager.getNetworkCapabilities(active);
+        StringBuilder text = new StringBuilder("默认网络：").append(active);
+        if (capabilities != null) {
+            text.append(" [");
+            if (capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)) text.append("Wi-Fi ");
+            if (capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)) text.append("移动数据 ");
+            if (capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) text.append("VPN ");
+            text.append(capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) ? "已验证]" : "未验证]");
+        }
+        return text.toString();
+    }
+
     private static boolean wireless(String iface) {
         return iface.startsWith("wlan") || iface.startsWith("ap") || iface.startsWith("swlan") || iface.startsWith("wifi");
     }

@@ -97,6 +97,7 @@ class ProjectionService : Service() {
      */
     internal fun connectWifi() {
         if (state.value.connecting) return
+        record(WifiRoute.describe(this))
         mutableState.update { it.copy(connecting = true, connection = "正在读取当前 Wi-Fi…") }
         runCatching { WifiRoute.current(this) }
             .onSuccess { next ->

@@ -13,6 +13,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.BindException;
 import java.net.InetSocketAddress;
+import android.net.Network;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
@@ -130,13 +131,7 @@ final class PxcConnection implements AutoCloseable {
             threads.execute(() -> accept(server, port));
         }
         listener.stats(label + " · 正在协商投屏会话");
-        try (Socket s = outbound(PORT_PROBE)) {
-            s.getOutputStream().write(PxcProtocol.message(0x70000010,
-                    new JSONObject().put("phoneType", "Android").put("packageName", context.getPackageName()).toString()));
-            PxcProtocol.Message reply = PxcProtocol.read(s.getInputStream(), true);
-            if (reply.command() != 0x70000011 || !json(reply).optBoolean("status"))
-                throw new IOException("仪表未接受投屏连接请求");
-        }
+        probe();
         listener.log(label + " 仪表同意投屏，等待它回连 10920/10921/10922");
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
         while (!closed && failure == null && (identified.getCount() != 0 || videoArrived.getCount() != 0 || mediaStarted.getCount() != 0)) {
@@ -146,6 +141,32 @@ final class PxcConnection implements AutoCloseable {
         }
         check();
         listener.log(label + " 投屏会话就绪：" + mediaWidth + "×" + mediaHeight + "@" + mediaFps);
+    }
+
+    /** 向仪表 10930 探测；仪表可能比我们晚就绪，失败重试 3 次。 */
+    private void probe() throws Exception {
+        String payload = new JSONObject()
+                .put("phoneType", "Android")
+                .put("packageName", context.getPackageName())
+                .toString();
+        Exception last = null;
+        for (int attempt = 1; attempt <= 3 && !closed; attempt++) {
+            try (Socket s = outbound(PORT_PROBE)) {
+                s.getOutputStream().write(PxcProtocol.message(0x70000010, payload));
+                PxcProtocol.Message reply = PxcProtocol.read(s.getInputStream(), true);
+                String text = new String(reply.payload(), StandardCharsets.UTF_8);
+                if (reply.command() != 0x70000011 || !json(reply).optBoolean("status"))
+                    throw new IOException("仪表拒绝投屏探测（0x" + Integer.toHexString(reply.command()) + " " + text + "）");
+                listener.log(label + " 探测#" + attempt + " 成功：" + text);
+                return;
+            } catch (Exception e) {
+                last = e;
+                listener.log(label + " 探测仪表 " + route.remote().getHostAddress() + ":" + PORT_PROBE
+                        + " 第 " + attempt + " 次失败：" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
+                if (attempt < 3) Thread.sleep(1000);
+            }
+        }
+        throw last instanceof Exception ? last : new IOException("探测仪表失败");
     }
 
     /** 与本机身份绑定：RSA-1024 密钥与 phoneUUID 首次生成后固定，仪表据此认设备。 */
@@ -172,9 +193,35 @@ final class PxcConnection implements AutoCloseable {
     }
 
     private Socket outbound(int port) throws IOException {
+        try {
+            return outbound(port, true);
+        } catch (IOException first) {
+            listener.log(label + " 首次连接失败（" + first.getMessage() + "），改用不绑定源地址重试一次");
+            return outbound(port, false);
+        }
+    }
+
+    private Socket outbound(int port, boolean bindLocal) throws IOException {
         Socket s = track(new Socket());
-        if (route.network() != null) route.network().bindSocket(s);
-        s.bind(new InetSocketAddress(route.local(), 0));
+        Network network = route.network();
+        if (network != null) {
+            try {
+                network.bindSocket(s);
+            } catch (Exception e) {
+                // 部分机型（OPPO/ColorOS 常见，或开着 VPN 时）会拒绝把 socket 强绑到 Wi-Fi 网络，
+                // 返回 EPERM。这里不能当成致命错误：下面仍会把源地址绑到 Wi-Fi 的 IPv4，
+                // Linux 会按目的地址走该网卡，效果一样。
+                listener.log(label + " 未能绑定到网络 " + network + "（" + e.getMessage() + "），改用系统默认路由");
+            }
+        }
+        if (bindLocal) {
+            try {
+                // 源地址绑定到仪表所在网段的 IPv4：即使上面没绑成功，发往仪表的流量也会走对网卡。
+                s.bind(new InetSocketAddress(route.local(), 0));
+            } catch (IOException e) {
+                listener.log(label + " 绑定源地址 " + route.local().getHostAddress() + " 失败：" + e.getMessage() + "，交给系统选路");
+            }
+        }
         s.connect(new InetSocketAddress(route.remote(), port), 3000);
         s.setSoTimeout(3000);
         return s;

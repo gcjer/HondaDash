@@ -12,6 +12,7 @@ import java.net.Inet4Address;
  */
 public record Route(String name, String iface, Inet4Address local, Inet4Address remote, Network network) {
     @Override public String toString() {
-        return name + " · " + iface + " " + local.getHostAddress() + " → " + remote.getHostAddress();
+        return name + " · " + iface + " " + local.getHostAddress() + " → " + remote.getHostAddress()
+                + (network == null ? " · 无 Network 对象" : " · " + network);
     }
 }
