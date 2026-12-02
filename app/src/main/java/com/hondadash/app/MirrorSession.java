@@ -105,7 +105,8 @@ public final class MirrorSession {
             int fps = Math.max(5, Math.min(30, session.mediaFps() > 0 ? session.mediaFps() : profile.fps()));
             StreamProfile canvasProfile = new StreamProfile(width, height, fps, profile.bitrate(), 0, 0, profile.scale());
             source.layout(canvasProfile);
-            listener.log("输出 " + width + "×" + height + " / " + fps + "fps / " + profile.bitrate() / 1000 + "kbps Baseline");
+            listener.log("编码器按车机尺寸创建：" + width + "×" + height + " / " + fps + "fps / "
+                    + profile.bitrate() / 1000 + "kbps Baseline（不做二次缩放外框）");
 
             MediaFormat format = MediaFormat.createVideoFormat("video/avc", width, height);
             format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);

@@ -753,7 +753,7 @@ class MainActivity : ComponentActivity() {
 
         Card {
             Item(
-                "输出分辨率（自动）",
+                "输出分辨率（自动 = 车机要求）",
                 if (state.learned.isBlank()) "投送一次后确定" else "${state.dashWidth}×${state.dashHeight}",
                 enabled = !state.outputRunning,
             ) {
@@ -769,7 +769,8 @@ class MainActivity : ComponentActivity() {
             }
             Separator()
             Text(
-                "输出始终按车机尺寸编码（非标准分辨率也可以）。CarLife 的渲染尺寸由它自己决定（实测 768×432），所以比例不同时用「设置 → 画面填充」选择留黑边或裁切。",
+                "握手时会读到车机要求的画布尺寸，编码器就按这个尺寸建（H.264 帧尺寸 = 车机尺寸，无二次缩放外框）。" +
+                    "画面源的比例由 Car+ / 百度 CarLife 决定（实测 768×432），比例不一致时用「设置 → 画面填充」选择留黑边或裁切。",
                 Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
