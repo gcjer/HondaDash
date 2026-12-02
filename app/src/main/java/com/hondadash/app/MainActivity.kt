@@ -781,21 +781,59 @@ class MainActivity : ComponentActivity() {
                 "源 ${state.width}×${state.height} → 输出 ${state.dashWidth}×${state.dashHeight}",
                 enabled = false,
             ) { }
+            val sizeText = "${state.dashWidth}×${state.dashHeight}"
+            val source = CarLifeSource.primary(this@MainActivity)
+            val carPlus = source?.packageName == "com.oplus.ocar"
+            var guide by remember { mutableStateOf(false) }
             if (state.carLifeRunning && (state.width != state.dashWidth || state.height != state.dashHeight)) {
                 Separator()
-                Item(
-                    "画面源比例不一致",
-                    "点此复制 ${state.dashWidth}×${state.dashHeight}",
-                    onClick = {
-                        val text = "${state.dashWidth}×${state.dashHeight}"
-                        val clipboard = getSystemService(android.content.ClipboardManager::class.java)
-                        clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("分辨率", text))
-                        android.widget.Toast.makeText(
-                            this@MainActivity,
-                            "已复制 $text；请到 Car+ → 智慧车载 → 自定义分辨率 填同一个值（百度 CarLife 不支持自定义）",
-                            android.widget.Toast.LENGTH_LONG,
-                        ).show()
-                        service.record("画面源 ${state.width}×${state.height} ≠ 车机 ${text}：已复制，请在 Car+ 智慧车载里设为同一个值")
+                Item("画面没铺满？", "按提示设置一次", onClick = { guide = true })
+            }
+            if (guide) {
+                AlertDialog(
+                    onDismissRequest = { guide = false },
+                    title = { Text(if (carPlus) "让 Car+ 按车机全屏输出" else "让百度 CarLife 匹配车机比例") },
+                    text = {
+                        Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                if (carPlus)
+                                    "1. 打开 Car+ → 智慧车载 → 自定义分辨率\n" +
+                                        "2. 填 $sizeText（点下面「复制分辨率」）\n" +
+                                        "3. 回本页：停止 → 重新启动\n\n" +
+                                        "设一次即可，Car+ 会记住。设好后「源画面」会变成 $sizeText，画面满屏无黑边、不变形。"
+                                else
+                                    "1. 打开百度 CarLife → 设置 → 分辨率\n" +
+                                        "2. 选与 $sizeText 比例最接近的档位\n" +
+                                        "3. 回本页：停止 → 重新启动\n\n" +
+                                        "百度 CarLife 只提供预设档位，不支持自定义；比例差得多时用「设置 → 画面填充」选择留黑边或裁切。",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(
+                                "当前：源画面 ${state.width}×${state.height} → 车机 $sizeText",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            val clipboard = getSystemService(android.content.ClipboardManager::class.java)
+                            clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("分辨率", sizeText))
+                            android.widget.Toast.makeText(this@MainActivity, "已复制 $sizeText", android.widget.Toast.LENGTH_SHORT).show()
+                            guide = false
+                        }) { Text("复制分辨率") }
+                    },
+                    dismissButton = {
+                        Row {
+                            TextButton(onClick = {
+                                CarLifeSource.primary(this@MainActivity)?.let { component ->
+                                    CarLifeSource.launch(this@MainActivity, component, null)
+                                }
+                                guide = false
+                            }) { Text("打开车联 App") }
+                            TextButton(onClick = { guide = false }) { Text("关闭") }
+                        }
                     },
                 )
             }
@@ -822,7 +860,9 @@ class MainActivity : ComponentActivity() {
         }
 
         Text(
-            "先在系统 Wi-Fi 里加入仪表热点，再回来点连接；仪表上打开手机互联/投屏页面即可。",
+            "先在系统 Wi-Fi 里加入仪表热点，再回来点连接；仪表上打开手机互联/投屏页面即可。" +
+                "想让画面铺满车机，请在车联 App 里把分辨率设成 " +
+                "${state.dashWidth}×${state.dashHeight}（Car+：智慧车载 → 自定义分辨率；百度 CarLife：设置 → 分辨率）。",
             Modifier.padding(horizontal = 4.dp),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
