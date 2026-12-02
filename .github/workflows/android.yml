@@ -21,10 +21,12 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - uses: android-actions/setup-android@v3
-
+      # runner 自带 Android SDK（ANDROID_HOME 已设置），只需要补装本工程要的版本。
+      # 不要用 android-actions/setup-android@v3：它内部会 sdkmanager tools，该包已下线会直接失败。
       - name: 安装编译所需 SDK 平台
-        run: sdkmanager --install "platforms;android-37.0" "build-tools;37.0.0"
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager --install "platforms;android-37.0" "build-tools;37.0.0"
 
       - uses: gradle/actions/setup-gradle@v4
 
