@@ -845,10 +845,7 @@ class MainActivity : ComponentActivity() {
         Card {
             Item("导出为文件", "分享", enabled = service != null) { service?.exportDiagnostics() }
             Separator()
-            Item("清除日志", null, enabled = service != null) {
-                service?.let { Diagnostics.clear(it) }
-                service?.record("日志已清除")
-            }
+            Item("清空日志", null, enabled = service != null) { service?.clearLogs() }
         }
         Card {
             Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp),

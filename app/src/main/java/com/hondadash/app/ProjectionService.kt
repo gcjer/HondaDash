@@ -182,6 +182,13 @@ class ProjectionService : Service() {
         record("已清除仪表尺寸记忆，下次连接重新学习")
     }
 
+    /** 清空日志：文件 + 内存列表 + 历史导出文件，全都清掉，然后留一条"已清空"。 */
+    internal fun clearLogs() {
+        Diagnostics.clear(this)
+        mutableState.update { it.copy(logs = emptyList()) }
+        record("日志已清空")
+    }
+
     internal fun exportDiagnostics() {
         receiver.execute {
             runCatching { Diagnostics.export(this) { diagnosticsText() } }

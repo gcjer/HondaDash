@@ -17,6 +17,8 @@ import java.util.Locale
  */
 internal object Diagnostics {
     private const val FILE = "diagnostics.log"
+    private const val PREFS = "diagnostics"
+    private const val CLEARED_AT = "cleared_at"
     private const val LIMIT = 512 * 1024
 
     private val stamp = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US)
@@ -42,12 +44,19 @@ internal object Diagnostics {
         }
     }
 
+    /** 彻底清空：滚动出来的旧文件、历史导出文件、以及清空时间一起处理。 */
     fun clear(context: Context) {
         synchronized(lock) {
             file(context).delete()
             File(context.filesDir, "$FILE.1").delete()
+            File(context.cacheDir, "logs").listFiles()?.forEach { it.delete() }
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putLong(CLEARED_AT, System.currentTimeMillis()).apply()
         }
     }
+
+    fun clearedAt(context: Context): Long =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(CLEARED_AT, 0)
 
     /** 生成导出文件：设备与状态快照在前，日志在后。 */
     fun export(context: Context, state: () -> String): File {
@@ -62,11 +71,14 @@ internal object Diagnostics {
                 + " (API " + Build.VERSION.SDK_INT + ")\n")
             writer.write("系统品牌: " + Build.BRAND + " / 指纹: " + Build.FINGERPRINT + "\n")
             writer.write(state())
-            writer.write("\n---- 日志 ----\n")
-            listOf("$FILE.1", FILE).forEach { candidate ->
+            val cleared = clearedAt(context)
+            writer.write(
+                "\n---- 日志 ----\n" + if (cleared > 0) "（上次清空于 " + iso.format(Date(cleared)) + "，以下应为该时间之后的记录）\n" else "",
+            )
+            listOf("$FILE.1" to "更早的日志（滚动保留）", FILE to "当前日志").forEach { (candidate, title) ->
                 val part = File(context.filesDir, candidate)
                 if (part.isFile) {
-                    writer.write("# " + candidate + " (" + part.length() / 1024 + " KiB)\n")
+                    writer.write("# " + title + " · " + candidate + "（" + part.length() / 1024 + " KiB）\n")
                     part.forEachLine { writer.write(it + "\n") }
                 }
             }
