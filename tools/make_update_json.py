@@ -24,6 +24,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 GRADLE = ROOT / "app/build.gradle.kts"
 NOTES = ROOT / "RELEASE_NOTES.md"
+ARCHIVE = ROOT / "docs/release-notes"
+
+
+def notes_for(version: str) -> str:
+    """只取**本版本**的说明：优先 docs/release-notes/v<version>.md，其次 RELEASE_NOTES.md。"""
+    archived = ARCHIVE / f"v{version}.md"
+    source = archived if archived.is_file() else NOTES
+    return source.read_text(encoding="utf-8") if source.is_file() else ""
 
 
 def field(pattern: str, text: str) -> str:
@@ -66,7 +74,7 @@ def main() -> None:
         "apkName": apk_name,
         "sha256": hashlib.sha256(data).hexdigest(),
         "size": len(data),
-        "notes": compact(NOTES.read_text(encoding="utf-8")) if NOTES.is_file() else "",
+        "notes": compact(notes_for(version)),
     }
     (out / "update.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"{apk_name}  {len(data)/1024/1024:.1f} MiB  sha256={manifest['sha256']}")

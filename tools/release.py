@@ -23,6 +23,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 GRADLE = ROOT / "app/build.gradle.kts"
 NOTES = ROOT / "RELEASE_NOTES.md"
+ARCHIVE = ROOT / "docs/release-notes"
+STUB = "<!-- 写本版本的更新要点，发版后会被归档到 docs/release-notes/ 并清空 -->\n- \n"
 
 
 def git(*args: str, capture: bool = True) -> str:
@@ -76,6 +78,11 @@ def main() -> None:
     dirty = git("status", "--porcelain", "--", str(NOTES.name), capture=True)
     if not dirty:
         raise SystemExit("RELEASE_NOTES.md 没有改动：先写更新说明再发版（它会被写进 update.json）")
+
+    # 本版本的说明单独归档，update.json 只读这一份——保证弹窗里只有"这次更新了什么"
+    ARCHIVE.mkdir(parents=True, exist_ok=True)
+    (ARCHIVE / f"v{next_name}.md").write_text(NOTES.read_text(encoding="utf-8").strip() + "\n", encoding="utf-8")
+    NOTES.write_text(STUB, encoding="utf-8")
 
     updated = re.sub(r"versionCode\s*=\s*\d+", f"versionCode = {next_code}", text)
     updated = re.sub(r'versionName\s*=\s*"[^"]+"', f'versionName = "{next_name}"', updated)
