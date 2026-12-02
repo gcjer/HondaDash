@@ -84,7 +84,8 @@ class ProjectionService : Service() {
                 carlifeCanvas = settings.getString("carlife_canvas", "AUTO") ?: "AUTO",
                 scale = when (settings.getString("scale", StreamProfile.Scale.FIT.name)) {
                     StreamProfile.Scale.CROP.name -> StreamProfile.Scale.CROP
-                    StreamProfile.Scale.STRETCH.name -> StreamProfile.Scale.STRETCH
+                    StreamProfile.Scale.CROP_LEFT.name -> StreamProfile.Scale.CROP_LEFT
+                    StreamProfile.Scale.CROP_RIGHT.name -> StreamProfile.Scale.CROP_RIGHT
                     else -> StreamProfile.Scale.FIT
                 },
             )
@@ -160,7 +161,8 @@ class ProjectionService : Service() {
         val base = HondaProfile.profile
         val scale = when (settings.getString("scale", StreamProfile.Scale.FIT.name)) {
             StreamProfile.Scale.CROP.name -> StreamProfile.Scale.CROP
-            StreamProfile.Scale.STRETCH.name -> StreamProfile.Scale.STRETCH
+            StreamProfile.Scale.CROP_LEFT.name -> StreamProfile.Scale.CROP_LEFT
+            StreamProfile.Scale.CROP_RIGHT.name -> StreamProfile.Scale.CROP_RIGHT
             else -> StreamProfile.Scale.FIT
         }
         return if (scale == base.scale()) base
@@ -181,10 +183,12 @@ class ProjectionService : Service() {
         if (state.value.outputRunning) return
         settings.edit().putString("scale", scale.name).apply()
         mutableState.update { it.copy(scale = scale) }
-        record("画面适配：" + when (scale) {
+        record("画面填充：" + when (scale) {
             StreamProfile.Scale.FIT -> "适应（留黑边，画面完整）"
-            StreamProfile.Scale.CROP -> "铺满（等比裁掉两侧/上下）"
-            StreamProfile.Scale.STRETCH -> "拉伸（填满但会变形）"
+            StreamProfile.Scale.CROP -> "铺满居中（两侧都裁一点）"
+            StreamProfile.Scale.CROP_RIGHT -> "铺满偏右（保留导航地图）"
+            StreamProfile.Scale.CROP_LEFT -> "铺满偏左（保留媒体卡）"
+            else -> "其它"
         })
     }
 
@@ -371,8 +375,10 @@ class ProjectionService : Service() {
                 + state.value.dashWidth + "×" + state.value.dashHeight
                 + " · " + when (state.value.scale) {
                     StreamProfile.Scale.FIT -> "适应"
-                    StreamProfile.Scale.CROP -> "铺满裁切"
-                    StreamProfile.Scale.STRETCH -> "拉伸"
+                    StreamProfile.Scale.CROP -> "铺满居中"
+                    StreamProfile.Scale.CROP_RIGHT -> "铺满偏右"
+                    StreamProfile.Scale.CROP_LEFT -> "铺满偏左"
+                    else -> "其它"
                 })
         }
         mutableState.update {

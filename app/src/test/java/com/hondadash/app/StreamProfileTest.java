@@ -30,6 +30,22 @@ public class StreamProfileTest {
         assertEquals((640f - (rect[3] - rect[1])) / 2, rect[1], 1f);
     }
 
+    @Test public void cropRightKeepsTheRightSideOfTheSource() {
+        // 18:9 画面塞进竖屏画布：铺满偏右 → 左边裁掉、右边贴住（保留导航地图那一侧）
+        StreamProfile cropRight = new StreamProfile(480, 640, 30, 3_000_000, 0, 0, StreamProfile.Scale.CROP_RIGHT);
+        float[] rect = cropRight.rect(768, 432);
+        assertEquals(480f, rect[2], 0.5f);          // 右边贴住画布
+        assertTrue(rect[0] < 0f);                    // 左边溢出被裁
+        assertEquals(640f, rect[3] - rect[1], 0.5f); // 高度铺满
+    }
+
+    @Test public void cropLeftKeepsTheLeftSideOfTheSource() {
+        StreamProfile cropLeft = new StreamProfile(480, 640, 30, 3_000_000, 0, 0, StreamProfile.Scale.CROP_LEFT);
+        float[] rect = cropLeft.rect(768, 432);
+        assertEquals(0f, rect[0], 0.5f);             // 左边贴住画布
+        assertTrue(rect[2] > 480f);                  // 右边溢出被裁
+    }
+
     @Test public void cropFillsAndExtendsPastBounds() {
         StreamProfile crop = new StreamProfile(480, 640, 30, 3_000_000, 0, 0, StreamProfile.Scale.CROP);
         float[] rect = crop.rect(848, 480);

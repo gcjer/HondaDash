@@ -747,7 +747,7 @@ class MainActivity : ComponentActivity() {
 
         Card {
             Item(
-                "车机分辨率",
+                "输出分辨率（自动）",
                 "${state.dashWidth}×${state.dashHeight}",
                 enabled = !state.outputRunning,
             ) {
@@ -763,7 +763,7 @@ class MainActivity : ComponentActivity() {
             }
             Separator()
             Text(
-                "Car+ 的智慧车载支持自定义分辨率：填成上面这个值，CarLife 就会按车机比例重排 UI，画面不再留黑边或变形。",
+                "输出始终按车机尺寸编码（非标准分辨率也可以）。CarLife 的渲染尺寸由它自己决定（实测 768×432），所以比例不同时用「设置 → 画面填充」选择留黑边或裁切。",
                 Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -863,13 +863,20 @@ class MainActivity : ComponentActivity() {
             Box {
                 Item(
                     "画面适配",
-                    if (state.scale == StreamProfile.Scale.CROP) "铺满" else "适应",
+                    when (state.scale) {
+                        StreamProfile.Scale.CROP -> "铺满居中"
+                        StreamProfile.Scale.CROP_RIGHT -> "铺满偏右"
+                        StreamProfile.Scale.CROP_LEFT -> "铺满偏左"
+                        else -> "适应"
+                    },
                     enabled = !state.outputRunning,
                 ) { scaleMenu = true }
                 DropdownMenu(scaleMenu, { scaleMenu = false }) {
                     listOf(
                         StreamProfile.Scale.FIT to "适应（留黑边）",
-                        StreamProfile.Scale.CROP to "铺满（裁边）",
+                        StreamProfile.Scale.CROP to "铺满（居中裁）",
+                        StreamProfile.Scale.CROP_RIGHT to "铺满（偏右，留地图）",
+                        StreamProfile.Scale.CROP_LEFT to "铺满（偏左，留媒体卡）",
                     ).forEach { (scale, title) ->
                         DropdownMenuItem(text = { Text(title) }, onClick = {
                             service?.selectScale(scale)

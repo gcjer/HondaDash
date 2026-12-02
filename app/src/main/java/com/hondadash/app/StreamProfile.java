@@ -10,7 +10,8 @@ package com.hondadash.app;
  */
 public record StreamProfile(int width, int height, int fps, int bitrate, int capWidth, int capHeight, Scale scale) {
 
-    public enum Scale { FIT, CROP, STRETCH }
+    /** FIT=留黑边；CROP=铺满居中裁；CROP_LEFT/CROP_RIGHT=铺满但保留左/右内容（裁掉另一侧）。 */
+    public enum Scale { FIT, CROP, CROP_LEFT, CROP_RIGHT, STRETCH }
 
     /**
      * 本田仪表：**尺寸完全自适应**——回包尺寸始终等于仪表上报的尺寸（偶数对齐），
@@ -52,10 +53,15 @@ public record StreamProfile(int width, int height, int fps, int bitrate, int cap
     public float[] rect(int sourceWidth, int sourceHeight) {
         if (sourceWidth <= 0 || sourceHeight <= 0) throw new IllegalArgumentException("源尺寸无效");
         if (scale == Scale.STRETCH) return new float[]{0, 0, width, height};
-        float ratio = scale == Scale.FIT
+        boolean fit = scale == Scale.FIT;
+        float ratio = fit
                 ? Math.min((float) width / sourceWidth, (float) height / sourceHeight)
                 : Math.max((float) width / sourceWidth, (float) height / sourceHeight);
         float rw = sourceWidth * ratio, rh = sourceHeight * ratio;
-        return new float[]{(width - rw) / 2, (height - rh) / 2, (width + rw) / 2, (height + rh) / 2};
+        float x = (width - rw) / 2, y = (height - rh) / 2;
+        // 保留左侧 = 画面左边缘贴住画布左边；保留右侧 = 画面右边缘贴住画布右边
+        if (scale == Scale.CROP_LEFT) x = 0f;                            // 右侧内容被裁掉
+        if (scale == Scale.CROP_RIGHT) x = width - rw;                   // 左侧内容被裁掉（保留地图）
+        return new float[]{x, y, x + rw, y + rh};
     }
 }
