@@ -671,20 +671,35 @@ class MainActivity : ComponentActivity() {
                 }
                 val source = CarLifeSource.primary(this@MainActivity)
                 if (source == null) {
+                    val incompatible = CarLinkEcosystem.detected(this@MainActivity).filter { !it.usable }
                     OutlinedButton(
                         onClick = {
                             onShow(
-                                "未检测到车联 App",
-                                "本应用需要手机上有车联 App 才能取到画面：\n\n" +
-                                    "• OPPO / 一加：系统自带「Car+ 车联」（智慧车载）\n" +
-                                    "• 其它机型：安装「百度 CarLife」手机版，打开后进入「车机互联」\n\n" +
-                                    "装好后回到本页，标题处会显示「自动 · 百度 CarLife」。",
+                                if (incompatible.isEmpty()) "未检测到车联 App" else "车联 App 协议不兼容",
+                                buildString {
+                                    if (incompatible.isNotEmpty()) {
+                                        appendLine("检测到：" + incompatible.joinToString("、") { it.title })
+                                        appendLine("这类车联走 " + incompatible.first().kind.title + "，协议闭源，本应用无法接管。")
+                                        appendLine()
+                                    }
+                                    appendLine("本应用需要手机上有 CarLife 手机端（HU 侧协议才能对接）：")
+                                    appendLine("• OPPO / 一加：系统自带「Car+ 车联」（智慧车载）")
+                                    appendLine("• 其它机型：安装「百度 CarLife」，打开后进入「车机互联」")
+                                    appendLine()
+                                    append("装好后回到本页，标题处会显示「自动 · 百度 CarLife」。")
+                                },
                                 CarLifeSource.INSTALL_URL,
                             )
                         },
                         modifier = Modifier.fillMaxWidth().height(52.dp),
                         shape = RoundedCornerShape(16.dp),
-                    ) { Text("未安装车联 App · 了解如何安装") }
+                    ) {
+                        Text(
+                            if (CarLinkEcosystem.detected(this@MainActivity).any { !it.usable })
+                                "车联 App 协议不兼容 · 了解如何安装可用版本"
+                            else "未安装车联 App · 了解如何安装",
+                        )
+                    }
                 }
                 Button(
                     onClick = {
