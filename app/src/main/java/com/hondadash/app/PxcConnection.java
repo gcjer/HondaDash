@@ -81,7 +81,10 @@ final class PxcConnection implements AutoCloseable {
     private volatile Socket video;
     private volatile TouchSink touchSink;
     private boolean videoPrefixSent;
+    private volatile boolean pullSeen;
+    private volatile boolean pushMode;
     private int framesSent;
+    private final java.util.Map<Integer, Integer> seenCommands = new java.util.concurrent.ConcurrentHashMap<>();
 
     // 媒体协商结果（回给仪表的实际尺寸）
     private volatile int mediaWidth, mediaHeight, mediaFps = 30;
@@ -106,6 +109,9 @@ final class PxcConnection implements AutoCloseable {
     int mediaWidth() { return mediaWidth; }
     int mediaHeight() { return mediaHeight; }
     int mediaFps() { return mediaFps; }
+
+    /** true = 没收到拉帧请求，正在主动推送。 */
+    boolean pushing() { return pushMode; }
 
     private <T extends Closeable> T track(T c) throws IOException {
         resources.add(c);
@@ -238,12 +244,64 @@ final class PxcConnection implements AutoCloseable {
                     if (video != null) { s.close(); continue; }
                     video = s;
                     videoArrived.countDown();
+                    listener.log(label + " ★ 仪表已回连视频通道");
+                    threads.execute(() -> videoReader(s));
                 } else {
+                    if (port == PORT_MEDIA) listener.log(label + " ★ 仪表已回连媒体通道");
                     threads.execute(() -> handle(s, port));
                 }
             }
         } catch (Exception e) {
             fail(e);
+        }
+    }
+
+    /**
+     * 视频通道上的入站字节：不同厂商的仪表把「逐帧拉取」放在不同通道、不同格式上。
+     * 已知两种：8 字节 0x72（极核风格）与配套帧头 114。其余一律 dump 出来供分析。
+     */
+    private void videoReader(Socket s) {
+        try {
+            InputStream in = s.getInputStream();
+            byte[] head = new byte[8];
+            while (!closed) {
+                int first = in.read();
+                if (first < 0) break;
+                head[0] = (byte) first;
+                PxcProtocol.exact(in, 7);
+                java.nio.ByteBuffer body = java.nio.ByteBuffer.wrap(head).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                int command = body.getShort(0) & 0xffff;
+                long all = 0;
+                for (byte b : head) all |= (b & 0xff);
+                if ((first & 0xff) == 0x72 && all == 0x72) {
+                    frameRequests.release();
+                    markPull("视频通道 0x72");
+                } else if (command == 114) {
+                    frameRequests.release();
+                    markPull("视频通道 114");
+                } else {
+                    listener.log(label + " 视频通道收到未知 " + preview(head));
+                }
+            }
+        } catch (Exception e) {
+            if (!closed) listener.log(label + " 视频通道读取结束：" + e.getMessage());
+        }
+        if (!closed) listener.log(label + " 视频通道已断开");
+    }
+
+    private void markPull(String source) {
+        if (!pullSeen) {
+            pullSeen = true;
+            listener.log(label + " 首次收到拉帧请求（" + source + "）");
+        }
+    }
+
+    /** 拉帧策略：先等 2.5 秒请求；等不到就改为主动推送（部分仪表只收不请求）。 */
+    private void ensureSendMode() {
+        if (pushMode || pullSeen) return;
+        if (!awaitFrameRequest(2_500)) {
+            pushMode = true;
+            listener.log(label + " 未收到逐帧拉取请求，改为主动推送（不再逐帧等待）");
         }
     }
 
@@ -272,8 +330,8 @@ final class PxcConnection implements AutoCloseable {
             case 0x20051: case 0x20591: case 0x205a1: case 0x70000001: case 0x80000010:
                 return;
             default:
-                // NWF125 会额外下发 0x104a0 / 0x10430 等，缺应答后约 10 秒停止拉帧。
-                listener.log(label + " 控制命令 0x" + Integer.toHexString(cmd) + "（" + m.payload().length + " 字节），已回 +1");
+                // 未知命令一律回 +1；前两次把内容 dump 出来，方便对比仪表到底要什么。
+                logCommand("控制", cmd, m.payload());
                 sendControl(s, cmd + 1, null);
         }
     }
@@ -414,7 +472,7 @@ final class PxcConnection implements AutoCloseable {
                     touch(payload);
                     break;
                 default:
-                    listener.log(label + " 媒体通道未命名命令 " + command + "（" + payload.length + " 字节）");
+                    logCommand("媒体", command, payload);
             }
         }
     }
@@ -460,6 +518,28 @@ final class PxcConnection implements AutoCloseable {
         }, 50, TimeUnit.MILLISECONDS);
     }
 
+    private void logCommand(String channel, int command, byte[] payload) {
+        int count = seenCommands.merge(command * 2 + (channel.equals("媒体") ? 1 : 0), 1, Integer::sum);
+        if (count > 2) return;
+        listener.log(label + " " + channel + "命令 0x" + Integer.toHexString(command)
+                + "（" + payload.length + " 字节）" + preview(payload) + (count == 2 ? " …此后同类不再记录" : ""));
+    }
+
+    /** 可读就按文本显示，否则按十六进制；最多 300 字符。 */
+    private static String preview(byte[] payload) {
+        if (payload == null || payload.length == 0) return "";
+        try {
+            String text = new String(payload, StandardCharsets.UTF_8).replaceAll("\\s+", " ").trim();
+            boolean clean = text.chars().noneMatch(c -> c == 0xFFFD || (c < 0x20 && c != '\n' && c != '\r' && c != '\t'));
+            if (clean && !text.isEmpty()) return "「" + (text.length() <= 300 ? text : text.substring(0, 300) + "…") + "」";
+        } catch (Exception ignored) {
+        }
+        StringBuilder hex = new StringBuilder("hex=");
+        for (int i = 0; i < Math.min(48, payload.length); i++) hex.append(String.format("%02x", payload[i]));
+        if (payload.length > 48) hex.append("…");
+        return hex.toString();
+    }
+
     // ------------------------------------------------------------ 视频面（10920）
 
     /** 每帧都要等仪表在媒体通道拉取（114）后再发；第一帧前带 8 字节 0x00（NWF125 实测需要）。 */
@@ -468,10 +548,15 @@ final class PxcConnection implements AutoCloseable {
         Socket s = video;
         if (s == null) throw new IOException("视频通道未连接");
         if (annexB.length <= 4 || annexB.length > 8 * 1024 * 1024) throw new IOException("H.264 帧无效或过长");
-        if (!awaitFrameRequest(10_000)) throw new IOException("等待仪表逐帧拉取画面超时");
+        ensureSendMode();
+        if (!pushMode && !awaitFrameRequest(10_000)) throw new IOException("等待仪表逐帧拉取画面超时");
         try {
             OutputStream out = s.getOutputStream();
-            if (!videoPrefixSent) { out.write(new byte[8]); videoPrefixSent = true; }
+            if (!videoPrefixSent) {
+                out.write(new byte[8]);
+                videoPrefixSent = true;
+                listener.log(label + " 首帧已加 8 字节 0x00 前缀（NWF125 类仪表要求）");
+            }
             out.write(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(annexB.length).array());
             out.write(annexB);
             out.flush();

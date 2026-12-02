@@ -228,8 +228,9 @@ public final class MirrorSession {
                 }
                 if (now >= nextStats) {
                     long elapsed = Math.max(1, now - lastStatsAt);
-                    listener.stats("投屏中 · " + String.format(Locale.US, "%.1f", (sent - 0) * 1000.0 / elapsed) + " 帧/秒"
-                            + "\n编码 " + submitted + " 帧 · 仪表拉取 " + sent + " 帧");
+                    listener.stats("投屏中 · " + String.format(Locale.US, "%.1f", sent * 1000.0 / elapsed) + " 帧/秒"
+                            + (session.pushing() ? " · 主动推送" : " · 按请求发送")
+                            + "\n编码 " + submitted + " 帧 · 已送 " + sent + " 帧");
                     lastStatsAt = now;
                     nextStats = now + 1000;
                 }
