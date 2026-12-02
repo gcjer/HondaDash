@@ -1051,6 +1051,34 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        Section("稳定性")
+        Card {
+            Item(
+                "省电策略",
+                "设为无限制",
+                onClick = {
+                    val intent = Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                        .setData(android.net.Uri.parse("package:" + packageName))
+                    if (runCatching { startActivity(intent) }.isFailure) {
+                        runCatching {
+                            startActivity(
+                                Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                                    .setData(android.net.Uri.parse("package:" + packageName)),
+                            )
+                        }
+                    }
+                },
+            )
+            Separator()
+            Text(
+                "手机若把本应用加入省电限制，熄屏或后台时会回收 Wi-Fi，表现为投屏突然中断。"
+                    + "建议这里点一次并在系统里选「无限制」，同时关闭「智能切换移动数据 / WLAN 助理」。",
+                Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
         Section("诊断")
         Card {
             Item("导出日志", "文本文件", enabled = service != null) { service?.exportDiagnostics() }

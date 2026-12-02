@@ -69,7 +69,11 @@ class ProjectionService : Service() {
     private var source: CarLifeSession? = null
     private var output: InstrumentOutput? = null
     private var foreground = false
+    private var wifiLock: android.net.wifi.WifiManager.WifiLock? = null
+    private var wakeLock: android.os.PowerManager.WakeLock? = null
     private var autoOutput = false
+    private var reconnectAttempts = 0
+    private var reconnectScheduled = false
     private val settings by lazy { getSharedPreferences("projection", MODE_PRIVATE) }
 
     override fun onCreate() {
@@ -415,7 +419,9 @@ class ProjectionService : Service() {
             },
             onFinished = {
                 main.post {
-                    if (output === session) stopOutput(failed ?: "仪表投屏会话已结束")
+                    if (output !== session) return@post
+                    stopOutput(failed ?: "仪表投屏会话已结束")
+                    maybeReconnect(failed)
                 }
             },
             onNegotiated = { width, height ->
@@ -423,6 +429,7 @@ class ProjectionService : Service() {
                     mutableState.update { it.copy(dashWidth = width, dashHeight = height) }
                     LearnedSizes.remember(this, "", "", width, height)
                     mutableState.update { it.copy(learned = learnedLabel()) }
+                    reconnectAttempts = 0
                     record("车机要求画布 " + width + "×" + height + "（已记住）")
                 }
             },
@@ -460,7 +467,25 @@ class ProjectionService : Service() {
         sender.execute { session.run() }
     }
 
+    /**
+     * 链路被系统/仪表掐断后自动重连：CarLife 还活着、路由还在时最多重试 5 次，
+     * 间隔 1/2/4/8/16 秒。用户主动停止（pauseOutput）不会触发。
+     */
+    private fun maybeReconnect(failed: String?) {
+        if (failed == null || source == null || route == null) return
+        if (reconnectAttempts >= 5 || reconnectScheduled) return
+        reconnectAttempts++
+        reconnectScheduled = true
+        val delay = 1000L shl (reconnectAttempts - 1)
+        record("链路中断，${delay / 1000} 秒后自动重连（第 ${reconnectAttempts}/5 次）")
+        main.postDelayed({
+            reconnectScheduled = false
+            if (source != null && route != null && output == null) startOutput(false)
+        }, delay)
+    }
+
     internal fun pauseOutput() {
+        reconnectAttempts = 0
         autoOutput = false
         stopOutput()
     }
@@ -507,6 +532,33 @@ class ProjectionService : Service() {
 
     // ------------------------------------------------------------ 前台通知
 
+    /**
+     * 投屏期间别让系统把 Wi-Fi 挂起：仪表热点没有外网，vivo / OPPO 这类系统
+     * 容易在熄屏或后台时回收 Wi-Fi，表现为 `Software caused connection abort`。
+     */
+    private fun acquireLinkLocks() {
+        runCatching {
+            if (wifiLock == null) {
+                val wifi = applicationContext.getSystemService(android.net.wifi.WifiManager::class.java)
+                wifiLock = wifi?.createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "HondaDash:link")
+                    ?.apply { setReferenceCounted(false); acquire() }
+            }
+            if (wakeLock == null) {
+                val power = getSystemService(android.os.PowerManager::class.java)
+                wakeLock = power?.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "HondaDash:cast")
+                    ?.apply { setReferenceCounted(false); acquire() }
+            }
+            record("已持有 Wi-Fi 高性能锁与部分唤醒锁（防止系统挂起链路）")
+        }.onFailure { record("获取链路锁失败：" + (it.message ?: it.javaClass.simpleName)) }
+    }
+
+    private fun releaseLinkLocks() {
+        runCatching { wifiLock?.takeIf { it.isHeld }?.release() }
+        runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
+        wifiLock = null
+        wakeLock = null
+    }
+
     private fun keepRunning() {
         if (foreground) return
         startService(Intent(this, ProjectionService::class.java))
@@ -522,17 +574,20 @@ class ProjectionService : Service() {
             .build()
         startForeground(1, notification)
         foreground = true
+        acquireLinkLocks()
     }
 
     private fun releaseForegroundIfIdle() {
         if (source == null && output == null && foreground) {
             foreground = false
+            releaseLinkLocks()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
     }
 
     override fun onDestroy() {
+        releaseLinkLocks()
         output?.stop()
         output = null
         val session = source
