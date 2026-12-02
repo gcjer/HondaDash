@@ -43,7 +43,7 @@
 - **解决办法：Car+ → 智慧车载 → 自定义分辨率**，填成仪表上报的分辨率（例如 `480×638`）。
   CarLife 随之按这个比例重排 UI，黑边/变形同时消失。
 - 注：`com.baidu.carlife.oppo` 是 Car+ 内部的 CarLife 模块（没有启动入口），不是能单独用的 App；
-  应用里只认「OPPO Car+」和用户自己装的「百度 CarLife」两个真正可启动的车联 App。
+  应用里只把**能启动的车联 App**当来源：小米 CarWith、荣耀车联、vivo 智能车载、OPPO Car+、百度 CarLife+。
 - App 侧会自动向 CarLife 申请「车机分辨率」（仪表页可一键复制），并把它写进日志便于核对。
 - 百度 CarLife 独立版只有预设分辨率：设置 → 画面 →「CarLife 分辨率」可固定请求某个预设，
   仪表侧**始终**按车机分辨率输出（我们负责缩放），所以车机分辨率非标准也没问题；
@@ -71,7 +71,7 @@
 改完跑 `./gradlew testDebugUnitTest`：`HondaMediaTest`（对齐/上限/回包字节）、
 `StreamProfileTest`（预设/排版/AVC 级别）、`PxcProtocolTest`（线格式）会兜住大部分低级错误。
 
-## 2.5 为什么只支持 CarLife，不支持小米 CarWith / 华为 HiCar
+## 2.5 为什么只实现 CarLife，怎么「支持」小米 / 荣耀 / vivo
 
 | 生态 | 使用方 | 协议 | 本项目 |
 |---|---|---|---|
@@ -81,6 +81,36 @@
 
 「设置 → 诊断 → 车联生态」会列出本机检测到的车联 App 并标注**可用/不可用及原因**，
 避免把生态差异误当成配置问题去反复折腾。
+
+### 2.5.1 多厂商来源怎么接（`Sender` / `SenderRouter`）
+
+各家车联 App 的自有协议（ICCOA / HiCar）是闭源的，但**小米 CarWith、荣耀车联、vivo 智能车载都内置 CarLife 内核**。
+所以本应用不实现它们的协议，只做两件事：
+
+1. `Sender` 负责把该厂商的「无线连接」页拉起来（`Build.BRAND/MANUFACTURER` 命中品牌时排第一）；
+2. `CarLifeLink` 仍然只对接本机 `127.0.0.1` 的 CarLife HU 通道。
+
+| 来源 | 包名 | 入口 |
+|---|---|---|
+| 小米 CarWith | `com.miui.carlink` | `com.carwith.launcher.settings.phone.carlife.CarLifeWirelessConnectActivity` 等 5 个已知入口 |
+| 荣耀车联 | `com.hihonor.auto` | `Intent("com.hihonor.auto.action.CAR_LIFE_MANAGER_VIEW")` + `settings.ManagerActivity` |
+| vivo 智能车载 | `com.vivo.car.networking` / `com.vivo.carlauncher` | 启动入口 + Activity 名打分 |
+| OPPO Car+ | `com.oplus.ocar` 等 | `CarlifeActivity` / `ConnectTypeRouteActivity` / `CarModeActivity` |
+| 百度 CarLife+ | `com.baidu.carlife` | `CarlifeActivity` + 打分兜底 |
+
+拉起前会先探 `127.0.0.1:7240`（已在运行就不重复拉），并对同一来源做 5 秒去重；
+拉不起来时按「已知 Activity → 启动入口 → Activity 名打分」三级兜底。
+Android 11+ 必须在 `AndroidManifest.xml` 的 `<queries>` 里声明这些包名，否则查不到。
+
+### 2.5.2 扫码连仪表热点
+
+仪表屏幕上会显示 Wi-Fi 二维码。`ScanActivity`（CameraX + ZXing）只识别二维码，
+`QrWifi` 解析 `WIFI:T:WPA;S:…;P:…;;` 或 `?ssid=…&pwd=…`，`WifiConnector` 用
+`WifiNetworkSpecifier`（Android 10+）连上后把该 `Network` 塞进 `Route`，再起车联、投屏。
+
+- **不要** `bindProcessToNetwork`：绑定后 `127.0.0.1` 的 CarLife 回环可能连不上；
+- Android 13+ 需要 `NEARBY_WIFI_DEVICES`，10–12 需要 `ACCESS_FINE_LOCATION`（系统限制，不是额外收集位置）；
+- 仪表热点没有外网，系统提示「无法上网」时选保持连接。
 
 ## 3. 为什么不支持本田两轮 TFT（RoadSync）
 

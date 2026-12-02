@@ -13,8 +13,10 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -159,6 +161,59 @@ class MainActivity : ComponentActivity() {
         var install by remember { mutableStateOf<Installing?>(null) }
         var ports by remember { mutableStateOf("—") }
         var probing by remember { mutableStateOf(false) }
+        var qr by remember { mutableStateOf<QrWifi.Wifi?>(null) }
+        var qrError by remember { mutableStateOf<String?>(null) }
+        var pendingWifi by remember { mutableStateOf<QrWifi.Wifi?>(null) }
+
+        val wifiPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            val wifi = pendingWifi
+            pendingWifi = null
+            if (!granted) {
+                qrError = "连接仪表热点需要「附近设备」（Android 13+）或「位置」（Android 10–12）权限。\n" +
+                    "请在系统设置 → 应用 → HondaDash → 权限 里允许后重试。"
+            } else if (wifi != null) {
+                val target = projection
+                if (target == null) qrError = "服务还没准备好，请稍后重试"
+                else {
+                    target.connectScanned(wifi)
+                    openCarLife(this@MainActivity, target)
+                }
+            }
+        }
+
+        fun connectQr(wifi: QrWifi.Wifi) {
+            val target = projection
+            if (target == null) {
+                qrError = "服务还没准备好，请稍后重试"
+                return
+            }
+            if (!WifiConnector.hasPermission(this@MainActivity)) {
+                val permission = WifiConnector.requiredPermission()
+                if (permission == null) {
+                    qrError = "Android 10 以下不能扫码直连，请先在系统 Wi-Fi 里加入 " + wifi.ssid
+                } else {
+                    pendingWifi = wifi
+                    wifiPermission.launch(permission)
+                }
+                return
+            }
+            target.connectScanned(wifi)
+            // 车联 App 要在前台拉起（Android 10+ 后台启动 Activity 会被拦），
+            // 它跑在 127.0.0.1 上，不依赖仪表热点，先起不影响连 Wi-Fi。
+            openCarLife(this@MainActivity, target)
+        }
+
+        val scanner = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            if (result.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
+            val text = result.data?.getStringExtra(ScanActivity.EXTRA_TEXT)
+            val parsed = QrWifi.parse(text)
+            if (parsed == null) qrError = "这不是 Wi-Fi 二维码，或内容不完整。\n请对准仪表屏幕上显示 Wi-Fi 名称与密码的二维码。"
+            else qr = parsed
+        }
+        fun scan() {
+            runCatching { scanner.launch(Intent(this@MainActivity, ScanActivity::class.java)) }
+                .onFailure { qrError = "打不开相机：" + (it.message ?: it.javaClass.simpleName) }
+        }
 
         val service = projection
         val state = service?.state?.collectAsState()?.value ?: ProjectionState()
@@ -306,11 +361,13 @@ class MainActivity : ComponentActivity() {
                                     service, state,
                                     fullscreen = { fullscreen = true },
                                     openInstrument = { page = Page.INSTRUMENT },
+                                    onScan = { scan() },
                                     onShow = { title, message, url -> detail = Detail(title, message, url = url) },
                                 )
                                 Page.INSTRUMENT -> if (service != null) Instrument(service, state)
                                 Page.SETTINGS -> Settings(
                                     state = state, idle = idle, automatic = automatic, accelerated = accelerated,
+                                    onScan = { scan() },
                                     onAutomatic = {
                                         automatic = it
                                         getSharedPreferences("android_updates", MODE_PRIVATE).edit()
@@ -421,6 +478,39 @@ class MainActivity : ComponentActivity() {
                 dismissButton = if (shown.update != null || shown.url != null) {
                     { TextButton(onClick = { detail = null }) { Text("关闭") } }
                 } else null,
+            )
+        }
+
+        qr?.let { wifi ->
+            AlertDialog(
+                onDismissRequest = { qr = null },
+                title = { Text("连接仪表 Wi-Fi") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(wifi.ssid, fontWeight = FontWeight.SemiBold)
+                        Text(wifi.authLabel, style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("连接后会自动启动车联并投屏。仪表热点没有外网，系统提示「无法上网」时选保持连接即可。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        qr = null
+                        connectQr(wifi)
+                    }) { Text("连接并投屏") }
+                },
+                dismissButton = { TextButton(onClick = { qr = null }) { Text("取消") } },
+            )
+        }
+
+        qrError?.let { message ->
+            AlertDialog(
+                onDismissRequest = { qrError = null },
+                title = { Text("扫码失败") },
+                text = { Text(message) },
+                confirmButton = { TextButton(onClick = { qrError = null }) { Text("知道了") } },
             )
         }
     }
@@ -561,6 +651,7 @@ class MainActivity : ComponentActivity() {
         state: ProjectionState,
         fullscreen: () -> Unit,
         openInstrument: () -> Unit,
+        onScan: () -> Unit,
         onShow: (String, String, String?) -> Unit,
     ) {
         Card {
@@ -586,7 +677,7 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                             DropdownMenu(sourceMenu, { sourceMenu = false }) {
-                                DropdownMenuItem(text = { Text("自动（优先 OPPO Car+）") }, onClick = {
+                                DropdownMenuItem(text = { Text("自动（按手机品牌）") }, onClick = {
                                     CarLifeSource.remember(this@MainActivity, null)
                                     sourceLabel = CarLifeSource.describe(this@MainActivity)
                                     sourceMenu = false
@@ -720,6 +811,15 @@ class MainActivity : ComponentActivity() {
                         else "启动 " + (source?.title ?: "车联"),
                         style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 }
+                if (!state.carLifeRunning) {
+                    OutlinedButton(
+                        onClick = onScan,
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        shape = RoundedCornerShape(16.dp),
+                    ) {
+                        Text("扫码连仪表 Wi-Fi 并投屏")
+                    }
+                }
             }
         }
 
@@ -806,7 +906,7 @@ class MainActivity : ComponentActivity() {
             ) { }
             val sizeText = "${state.dashWidth}×${state.dashHeight}"
             val source = CarLifeSource.primary(this@MainActivity)
-            val carPlus = source?.packageName == "com.oplus.ocar"
+            val carPlus = source?.id == CarPlusSender.id
             var guide by remember { mutableStateOf(false) }
             if (state.carLifeRunning && (state.width != state.dashWidth || state.height != state.dashHeight)) {
                 Separator()
@@ -815,7 +915,7 @@ class MainActivity : ComponentActivity() {
             if (guide) {
                 AlertDialog(
                     onDismissRequest = { guide = false },
-                    title = { Text(if (carPlus) "让 Car+ 按车机全屏输出" else "让百度 CarLife 匹配车机比例") },
+                    title = { Text(if (carPlus) "让 Car+ 按车机全屏输出" else "让车联 App 匹配车机比例") },
                     text = {
                         Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -826,10 +926,11 @@ class MainActivity : ComponentActivity() {
                                         "3. 回本页：停止 → 重新启动\n\n" +
                                         "设一次即可，Car+ 会记住。设好后「源画面」会变成 $sizeText，画面满屏无黑边、不变形。"
                                 else
-                                    "1. 打开百度 CarLife → 设置 → 分辨率\n" +
-                                        "2. 选与 $sizeText 比例最接近的档位\n" +
+                                    "1. 打开 ${source?.title ?: "车联 App"} → 车机互联/无线连接\n" +
+                                        "2. 在它的显示设置里尽量选与 $sizeText 同比例的档位\n" +
                                         "3. 回本页：停止 → 重新启动\n\n" +
-                                        "百度 CarLife 只提供预设档位，不支持自定义；比例差得多时用「设置 → 画面填充」选择留黑边或裁切。",
+                                        "小米 CarWith / 荣耀车联 / vivo 智能车载 / 百度 CarLife 通常只有预设或跟随手机分辨率；" +
+                                        "比例差得多时用「设置 → 画面填充」选择留黑边或裁切。",
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                             Text(
@@ -850,11 +951,9 @@ class MainActivity : ComponentActivity() {
                     dismissButton = {
                         Row {
                             TextButton(onClick = {
-                                CarLifeSource.primary(this@MainActivity)?.let { component ->
-                                    CarLifeSource.launch(this@MainActivity, component, null)
-                                }
+                                openCarLife(this@MainActivity, service)
                                 guide = false
-                            }) { Text("打开车联 App") }
+                            }) { Text("打开 " + (source?.title ?: "车联 App")) }
                             TextButton(onClick = { guide = false }) { Text("关闭") }
                         }
                     },
@@ -900,6 +999,7 @@ class MainActivity : ComponentActivity() {
         idle: Boolean,
         automatic: Boolean,
         accelerated: Boolean,
+        onScan: () -> Unit,
         onAutomatic: (Boolean) -> Unit,
         onAccelerated: (Boolean) -> Unit,
         service: ProjectionService?,
@@ -1048,6 +1148,44 @@ class MainActivity : ComponentActivity() {
                     },
                     dismissButton = { TextButton(onClick = { ipEdit = null }) { Text("取消") } },
                 )
+            }
+        }
+
+        Section("车联")
+        Card {
+            var sourceMenu by remember { mutableStateOf(false) }
+            var sourceLabel by remember { mutableStateOf(CarLifeSource.describe(this@MainActivity)) }
+            Box {
+                Item("车联来源", sourceLabel, enabled = idle) { sourceMenu = true }
+                DropdownMenu(sourceMenu, { sourceMenu = false }) {
+                    DropdownMenuItem(text = { Text("自动（按手机品牌）") }, onClick = {
+                        CarLifeSource.remember(this@MainActivity, null)
+                        sourceLabel = CarLifeSource.describe(this@MainActivity)
+                        sourceMenu = false
+                    })
+                    CarLifeSource.installed(this@MainActivity).forEach { sender ->
+                        DropdownMenuItem(text = { Text(sender.title) }, onClick = {
+                            CarLifeSource.remember(this@MainActivity, sender)
+                            sourceLabel = CarLifeSource.describe(this@MainActivity)
+                            sourceMenu = false
+                        })
+                    }
+                    if (!CarLifeSource.installedAny(this@MainActivity)) {
+                        DropdownMenuItem(text = { Text("未安装任何车联 App") }, enabled = false, onClick = {})
+                    }
+                }
+            }
+            Separator()
+            Item(
+                "扫码连仪表 Wi-Fi",
+                CarLifeSource.primary(this@MainActivity)?.hint ?: "对准仪表屏幕上的二维码",
+                enabled = idle,
+            ) { onScan() }
+            Separator()
+            var savedSsid by remember(state.connection) { mutableStateOf(settingsSsid()) }
+            Item("上次扫码热点", savedSsid.ifBlank { "无" }, enabled = savedSsid.isNotBlank()) {
+                getSharedPreferences("projection", MODE_PRIVATE).edit().remove("dash_ssid").apply()
+                savedSsid = ""
             }
         }
 
@@ -1233,26 +1371,35 @@ class MainActivity : ComponentActivity() {
     /**
      * 打开本机车联界面：装了什么开什么（见 [CarLifeSource]）。
      *
-     * 注意：会话协议按 OPPO Car+ 逆向，换成别家组件即使能打开，端口/握手也可能对不上，
-     * 这种情况需要在日志里确认（会自动记录识别到的组件）。
+     * 小米 CarWith / 荣耀车联 / vivo 智能车载 / OPPO Car+ 最终都提供 CarLife 内核，
+     * 所以这里只负责把它们的前台页面拉起来；端口/握手是否对得上，看日志里的
+     * `[SENDER] CarLife 端口` 与监听者。
      */
     private fun openCarLife(activity: Activity, service: ProjectionService) {
-        val known = CarLifeSource.installed(this)
-        val chosen = CarLifeSource.primary(this)
+        val known = CarLifeSource.installed(activity)
+        val chosen = CarLifeSource.primary(activity)
         val current = service.state.value
         val size = current.dashWidth to current.dashHeight
         service.record("车联组件：" + (known.joinToString("、") { it.title }.ifBlank { "未检测到" })
             + " · 本次使用：" + (chosen?.title ?: "无")
             + " · 启动时携带尺寸 " + size.first + "×" + size.second
             + if (current.learned.isBlank()) "（兜底值，尚未连过仪表）" else "（车机上报值）")
-        val opened = chosen?.let { CarLifeSource.launch(this, it, size) }
-        if (opened == null) {
-            service.record("没有可打开的车联组件；本应用按 OPPO Car+ 协议实现，其他厂商需另行适配")
-            android.widget.Toast.makeText(this, "未检测到可用的车联组件（需要 OPPO Car+）", android.widget.Toast.LENGTH_LONG).show()
+        if (CarLifeProbe.portOpen(7240, 120)) {
+            service.record("[SENDER] 本机 CarLife 已在监听 7240，不用再打开")
+            android.widget.Toast.makeText(activity, "车联已在运行", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        val opened = SenderRouter.launch(activity, size) { service.record(it) }
+        if (!opened) {
+            service.record("[SENDER] 没有可打开的车联组件；请安装小米 CarWith、荣耀车联、vivo 智能车载、OPPO Car+ 或百度 CarLife+")
+            android.widget.Toast.makeText(activity, "未检测到可用的车联 App", android.widget.Toast.LENGTH_LONG).show()
         } else {
-            service.record("已打开车联界面：" + opened.component?.flattenToShortString())
+            service.record("[SENDER] 已请求打开：" + (chosen?.title ?: "车联"))
         }
     }
+
+    private fun settingsSsid(): String =
+        getSharedPreferences("projection", MODE_PRIVATE).getString("dash_ssid", "").orEmpty()
 }
 
 private class PreviewView(context: Context, private val service: ProjectionService) :

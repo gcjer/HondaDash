@@ -167,6 +167,58 @@ class ProjectionService : Service() {
         record(if (ip.isBlank()) "仪表 IP：自动（网关）" else "仪表 IP：$ip")
     }
 
+    /**
+     * 扫码连仪表热点：连上后立刻起流。
+     *
+     * <p>顺序是「先连网 → 再起 CarLife → 再投屏」：CarLife 引擎在 `127.0.0.1` 上，与 Wi-Fi 无关；
+     * 先拿到 [Route]，[prepareInstrument] 才能直接开投，不会回到「当前 Wi-Fi 当仪表」的猜测。
+     */
+    internal fun connectScanned(wifi: QrWifi.Wifi) {
+        record("[QR] 扫码：" + wifi.ssid + "（" + wifi.authLabel + "）")
+        if (state.value.connecting) {
+            record("[QR] 正在连接中，忽略重复扫码")
+            return
+        }
+        mutableState.update { it.copy(connecting = true, connection = "正在连接 " + wifi.ssid + "…") }
+        val started = WifiConnector.connect(
+            this, wifi,
+            onReady = { network ->
+                main.post {
+                    runCatching { WifiRoute.from(this, network) }
+                        .onSuccess { next ->
+                            route = next
+                            settings.edit().putString("dash_ssid", wifi.ssid).apply()
+                            mutableState.update {
+                                it.copy(connecting = false, connected = true, connection = "已连接 " + wifi.ssid)
+                            }
+                            record("[QR] 仪表路由：" + next)
+                            reconnectAttempts = 0
+                            if (output != null) stopOutput()
+                            if (source == null) startCarLife(withInstrument = true)
+                            else startOutput(false)
+                        }
+                        .onFailure { failure ->
+                            mutableState.update {
+                                it.copy(
+                                    connecting = false,
+                                    connected = false,
+                                    connection = "连接后读不到 IPv4：" + (failure.message ?: "未知原因"),
+                                )
+                            }
+                            record("[QR] 路由失败：" + (failure.message ?: failure.javaClass.simpleName))
+                        }
+                }
+            },
+            onFailure = { reason ->
+                main.post {
+                    mutableState.update { it.copy(connecting = false, connected = false, connection = reason) }
+                    record("[QR] " + reason)
+                }
+            },
+        )
+        if (!started) mutableState.update { it.copy(connecting = false) }
+    }
+
     internal fun disconnect() {
         stopOutput()
         route = null
@@ -249,14 +301,9 @@ class ProjectionService : Service() {
             if (CarLifeProbe.open().size < CarLifeProbe.PORTS.size) {
                 record("端口未就绪，带尺寸启动车联 App…")
                 val launched = CarLifeSource.launchAny(applicationContext, size)
-                record(if (launched == null) "未检测到可启动的车联 App"
-                else "已启动：" + launched.component?.flattenToShortString())
-                repeat(12) {
-                    Thread.sleep(800)
-                    if (CarLifeProbe.open().size == CarLifeProbe.PORTS.size) return@repeat
-                }
+                record(if (!launched) "未检测到可启动的车联 App" else "已请求启动车联 App，等待端口…")
             }
-            val open = CarLifeProbe.open()
+            val open = waitForPorts(10, 800)
             record("CarLife 端口：" + CarLifeProbe.describe(open))
             if (open.size < CarLifeProbe.PORTS.size) {
                 record("车联 App 还没开始监听：请手动打开它并进到「车机互联 / 无线连接」界面，再点一次")
@@ -315,7 +362,8 @@ class ProjectionService : Service() {
         appendLine("投屏: " + current.output + " · 运行=" + current.outputRunning + " · 测试图=" + current.testPattern)
         appendLine("CarLife 端口: " + CarLifeProbe.describe() + " · 监听者=" + CarLifeProbe.ownerLabel(this@ProjectionService))
         appendLine(CarLinkEcosystem.report(this@ProjectionService).prependIndent(""))
-        appendLine("CarLife 组件: " + CarLifeSource.installed(this@ProjectionService).joinToString("、") { it.title + "(" + it.packageName + ")" }
+        appendLine("CarLife 组件: " + CarLifeSource.installed(this@ProjectionService)
+            .joinToString("、") { it.title + "(" + it.packages.firstOrNull().orEmpty() + ")" }
             .ifBlank { "未检测到" })
     }
 
@@ -326,6 +374,18 @@ class ProjectionService : Service() {
     }
 
     // ------------------------------------------------------------ CarLife
+
+    /** 阻塞等待 CarLife 的 7 个端口就绪；返回最后一次探测结果。 */
+    private fun waitForPorts(attempts: Int, intervalMs: Long): List<Int> {
+        var open = CarLifeProbe.open()
+        var waited = 0
+        while (waited < attempts && open.size < CarLifeProbe.PORTS.size) {
+            Thread.sleep(intervalMs)
+            open = CarLifeProbe.open()
+            waited += 1
+        }
+        return open
+    }
 
     internal fun startCarLife(withInstrument: Boolean = false) {
         if (source != null) return
@@ -346,13 +406,34 @@ class ProjectionService : Service() {
             canvasHeight = (learned?.height ?: HondaProfile.profile.height()) and 1.inv()
         }
         record("向画面源发送端申请画布 ${canvasWidth}×${canvasHeight}"
-            + "（OPPO Car+：在该值的「智慧车载 → 自定义分辨率」里填同一个数；百度 CarLife 仅支持预设）")
+            + "（OPPO Car+ 可在「智慧车载 → 自定义分辨率」填同一个数；CarWith/荣耀/vivo/CarLife 多为预设或跟随手机）")
         val session = CarLifeSession(canvasWidth, canvasHeight, canvasWidth, canvasHeight, state.value.fps)
         source = session
         autoOutput = withInstrument
         session.attach(previewSurface)
-        mutableState.update { it.copy(carLifeRunning = true, source = "等待 Car+ 的本机 CarLife 连接") }
-        receiver.execute { session.link.connect(45_000) }
+        mutableState.update { it.copy(carLifeRunning = true, source = "等待本机车联连接") }
+        receiver.execute {
+            // 车联 App 没在监听时先把它拉起来：小米 CarWith / 荣耀车联 / vivo 智能车载 / OPPO Car+ / 百度 CarLife。
+            if (CarLifeProbe.open().size < CarLifeProbe.PORTS.size) {
+                val sender = CarLifeSource.primary(this)
+                record("[SENDER] " + (sender?.title ?: "车联 App") + " 还没在监听，尝试拉起")
+                SenderRouter.launch(this, null) { line -> record(line) }
+                val open = waitForPorts(20, 300)
+                record("[SENDER] CarLife 端口：" + CarLifeProbe.describe(open)
+                    + " · 监听者=" + CarLifeProbe.ownerLabel(this))
+                if (open.size < CarLifeProbe.PORTS.size) {
+                    main.post {
+                        finishSource(session, "车联 App 未就绪：请打开 "
+                            + (sender?.title ?: "车联 App") + "，进入「无线连接」后重试")
+                    }
+                    return@execute
+                }
+            } else {
+                record("[SENDER] 使用 " + (CarLifeSource.primary(this)?.title ?: "车联")
+                    + " · 监听者=" + CarLifeProbe.ownerLabel(this))
+            }
+            session.link.connect(45_000)
+        }
         if (autoOutput) prepareInstrument()
         main.postDelayed({
             if (source === session && !session.hasPicture) {
@@ -361,7 +442,7 @@ class ProjectionService : Service() {
         }, 50_000)
         main.postDelayed({
             if (source === session && !session.hasPicture) {
-                finishSource(session, "等待 CarLife 首帧超时，请检查 Car+ 版本和车联界面")
+                finishSource(session, "等待 CarLife 首帧超时，请检查车联 App 版本和界面")
             }
         }, 75_000)
     }
@@ -587,6 +668,7 @@ class ProjectionService : Service() {
     }
 
     override fun onDestroy() {
+        WifiConnector.disconnect()
         releaseLinkLocks()
         output?.stop()
         output = null

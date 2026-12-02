@@ -8,13 +8,13 @@ import android.content.Context
  * <p>现实情况（决定了这个 App 的能力边界）：
  * <ul>
  *   <li><b>CarLife（百度）</b>：OPPO/一加 的 Car+ 用的就是它，HU 侧协议已逆向，本项目支持；</li>
- *   <li><b>ICCOA CarLink</b>：小米 CarWith、vivo Jovi InCar 走这套，协议实现在闭源
- *       `icar-sdk.dex`（公开项目只有签名桩），没有 SDK 无法实现；</li>
+ *   <li><b>小米 CarWith / 荣耀车联 / vivo 智能车载</b>：主协议是 ICCOA 等闭源实现，
+ *       但它们同时内置 CarLife 内核；本应用通过 [Sender] 拉起它们的「无线连接」页，
+ *       再用 CarLife HU 协议连本机回环即可；</li>
  *   <li><b>HiCar</b>：华为私有协议 + 需华为认证 SDK，无法实现。</li>
  * </ul>
  *
- * <p>包名是「尽力而为」的：系统里没有就什么都不显示，识别到了则明确标注可用性，
- * 避免用户以为是配置问题而反复折腾。
+ * <p>判断某车联 App 能不能用，看它内部有没有 CarLife 内核：「诊断 → CarLife 端口」7/7 即可。
  */
 internal object CarLinkEcosystem {
 
@@ -31,21 +31,31 @@ internal object CarLinkEcosystem {
     private val KNOWN = listOf(
         Entry("com.oplus.ocar", "OPPO Car+（系统自带）", Kind.CARLIFE, true,
             "可用。系统自带车联，内部调用 CarLife 内核；分辨率在「智慧车载 → 自定义分辨率」里设成车机尺寸"),
-        Entry("com.baidu.carlife", "百度 CarLife（第三方 App）", Kind.CARLIFE, true,
-            "可用，但只支持预设分辨率。打开后进「车机互联」让它开始监听 7 个端口"),
+        Entry("com.coloros.ocar", "OPPO Car+（ColorOS）", Kind.CARLIFE, true,
+            "可用。与 com.oplus.ocar 同源，入口相同"),
+        Entry("com.oppo.ocar", "OPPO Car+（旧包名）", Kind.CARLIFE, true,
+            "可用。旧版 ColorOS 的 Car+ 包名"),
+        Entry("com.oplus.car", "OPPO 车联（旧包名）", Kind.CARLIFE, true,
+            "可用。旧版 ColorOS 的车联包名"),
+        Entry("com.baidu.carlife", "百度 CarLife+（独立 App）", Kind.CARLIFE, true,
+            "可用。打开后进「车机互联」，让它开始监听 7 个端口"),
+        Entry("com.baidu.carlife.custom", "百度 CarLife+（定制版）", Kind.CARLIFE, true,
+            "可用。定制版包名，入口与独立版一致"),
         Entry("com.baidu.carlife.oppo", "Car+ 内置 CarLife 模块", Kind.CARLIFE, false,
-            "不能单独启动：它由 Car+ 通过 AIDL 调用，画布也由 Car+ 决定"),
-        Entry("com.xiaomi.carwith", "小米 CarWith", Kind.ICCOA, false,
-            "ICCOA 协议闭源，但它同时内置 CarLife 内核：打开后进「车机互联」，用「CarLife 端口」验证是否 7/7"),
-        Entry("com.miui.carwith", "小米 CarWith", Kind.ICCOA, false,
-            "ICCOA 协议闭源，但它同时内置 CarLife 内核：打开后进「车机互联」，用「CarLife 端口」验证是否 7/7"),
-        Entry("com.vivo.incar", "vivo Jovi InCar", Kind.ICCOA, false,
-            "ICCOA 协议闭源；是否也内置 CarLife 内核未验证：打开后进「车机互联」，用「CarLife 端口」看是否 7/7"),
-        Entry("com.vivo.car.networking", "vivo Jovi InCar", Kind.ICCOA, false,
-            "ICCOA 协议闭源；是否也内置 CarLife 内核未验证：打开后进「车机互联」，用「CarLife 端口」看是否 7/7"),
+            "不能单独启动：它由 Car+ 通过 AIDL 调用，画布也由 Car+ 决定；请直接启动 Car+"),
+        Entry("com.miui.carlink", "小米 CarWith", Kind.ICCOA, true,
+            "可用。CarWith 内置 CarLife 内核：打开后进「CarLife → 无线连接」，用「CarLife 端口」确认 7/7"),
+        Entry("com.hihonor.auto", "荣耀车联", Kind.ICCOA, true,
+            "可用。荣耀车联内置 CarLife 内核：点「开始连接」，等出桌面再返回"),
+        Entry("com.baidu.carlife.honor", "CarLife+ 荣耀版", Kind.CARLIFE, true,
+            "可用。但单独启动只有欢迎页，出画面必须从「荣耀车联」进入"),
+        Entry("com.vivo.car.networking", "vivo 智能车载（Jovi InCar）", Kind.ICCOA, true,
+            "可用（待实机确认）。开启无线连接后用「CarLife 端口」看是否 7/7"),
+        Entry("com.vivo.carlauncher", "vivo 车载 launcher", Kind.ICCOA, true,
+            "可用（待实机确认）。与 com.vivo.car.networking 配套"),
         Entry("com.huawei.hicar", "华为 HiCar", Kind.HICAR, false,
             "华为私有协议 + 需华为认证 SDK，无法实现"),
-        Entry("com.huawei.auto", "华为 HiCar", Kind.HICAR, false,
+        Entry("com.huawei.auto", "华为 HiCar（旧包名）", Kind.HICAR, false,
             "华为私有协议 + 需华为认证 SDK，无法实现"),
     )
 
@@ -58,7 +68,7 @@ internal object CarLinkEcosystem {
         val found = detected(context)
         return buildString {
             if (found.isEmpty()) {
-                appendLine("车联生态：未检测到已知车联 App（本机需要 OPPO Car+ 或百度 CarLife）")
+                appendLine("车联生态：未检测到已知车联 App（本机需要 OPPO Car+、小米 CarWith、荣耀车联、vivo 智能车载或百度 CarLife）")
             } else {
                 found.forEach { entry ->
                     appendLine("车联生态：" + entry.title + "（" + entry.kind.title + "，" + entry.packageName + "）"
@@ -66,7 +76,7 @@ internal object CarLinkEcosystem {
                 }
             }
             appendLine("说明：本应用对接的是 CarLife 的 HU 侧协议。判断某车联 App 能否用，看它内部有没有 CarLife 内核：" +
-                "有（OPPO Car+、小米 CarWith 已验证）就能连，没有（纯 ICCOA / HiCar）就不行。" +
+                "有（OPPO Car+、小米 CarWith、荣耀车联已验证）就能连，没有（纯 ICCOA / HiCar）就不行。" +
                 "验证方法：「车联端口」是否 7/7。")
         }.trim()
     }

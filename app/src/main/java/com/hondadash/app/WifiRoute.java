@@ -35,32 +35,58 @@ public final class WifiRoute {
             if (!candidates.contains(network)) candidates.add(network);
         }
         for (Network network : candidates) {
-            LinkProperties properties = manager.getLinkProperties(network);
-            if (properties == null) continue;
-            String iface = properties.getInterfaceName();
-            if (iface == null || !wireless(iface)) continue;
-            Inet4Address local = null;
-            for (LinkAddress address : properties.getLinkAddresses()) {
-                InetAddress ip = address.getAddress();
-                if (ip instanceof Inet4Address && !ip.isLoopbackAddress()) {
-                    local = (Inet4Address) ip;
-                    break;
-                }
-            }
-            if (local == null) continue;
-            Inet4Address gateway = null;
-            for (RouteInfo route : properties.getRoutes()) {
-                InetAddress next = route.getGateway();
-                if (next instanceof Inet4Address && !next.isAnyLocalAddress()) {
-                    gateway = (Inet4Address) next;
-                    break;
-                }
-            }
-            // 仪表热点固定把自己放在网关（.1）；拿不到路由时按 iOS 的规则推一个。
-            if (gateway == null) gateway = octet(local, 1);
-            return new Route("本田仪表 · " + local.getHostAddress(), iface, local, gateway, network);
+            Route route = routeOf(manager, network, "本田仪表 · ");
+            if (route != null) return route;
         }
         throw new IllegalStateException("没有可用的 Wi-Fi：请先在系统设置里加入仪表热点再回到本应用");
+    }
+
+    /**
+     * 扫码连上指定热点后，用它的 {@link Network} 构造路由。
+     *
+     * <p>和 {@link #current(Context)} 的区别：不看「当前默认网络」，只看刚连上的那个网络，
+     * 所以不会被家庭 Wi-Fi / 移动数据抢占。
+     */
+    public static Route from(Context context, Network network) throws Exception {
+        ConnectivityManager manager = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+        if (manager == null) throw new IllegalStateException("系统没有 ConnectivityManager");
+        Route route = routeOf(manager, network, "仪表热点 · ");
+        if (route == null) throw new IllegalStateException("刚连上的 Wi-Fi 没有 IPv4 地址（可能还在获取 IP）");
+        return route;
+    }
+
+    /** 从 LinkProperties 里取本机 IPv4 与网关；不是无线网卡或没有 IPv4 时返回 null。 */
+    private static Route routeOf(ConnectivityManager manager, Network network, String prefix) {
+        LinkProperties properties = manager.getLinkProperties(network);
+        if (properties == null) return null;
+        String iface = properties.getInterfaceName();
+        if (iface == null || !wireless(iface)) return null;
+        Inet4Address local = null;
+        for (LinkAddress address : properties.getLinkAddresses()) {
+            InetAddress ip = address.getAddress();
+            if (ip instanceof Inet4Address && !ip.isLoopbackAddress()) {
+                local = (Inet4Address) ip;
+                break;
+            }
+        }
+        if (local == null) return null;
+        Inet4Address gateway = null;
+        for (RouteInfo route : properties.getRoutes()) {
+            InetAddress next = route.getGateway();
+            if (next instanceof Inet4Address && !next.isAnyLocalAddress()) {
+                gateway = (Inet4Address) next;
+                break;
+            }
+        }
+        // 仪表热点固定把自己放在网关（.1）；拿不到路由时按 iOS 的规则推一个。
+        if (gateway == null) {
+            try {
+                gateway = octet(local, 1);
+            } catch (Exception ignored) {
+                return null;
+            }
+        }
+        return new Route(prefix + local.getHostAddress(), iface, local, gateway, network);
     }
 
     /** 当前默认网络的描述，仅用于日志排查（VPN、移动数据抢占默认路由时看得出来）。 */

@@ -38,6 +38,15 @@ git diff --stat bb3d1e9:android app     # 对比基线
 （官方 App 实车抓包）实现五羊本田 / 新大洲本田的 PXC 投屏，见 `PxcConnection` / `HondaMedia` /
 `PxcProtocol` / `WifiRoute` / `MirrorSession`。
 
+## 0.6.0 起：多厂商车联来源 + 扫码连 Wi-Fi
+
+- 新增 `Sender` / `SenderRouter`：小米 CarWith、荣耀车联、vivo 智能车载、OPPO Car+、百度 CarLife+ 五个来源，
+  按 `Build.BRAND/MANUFACTURER` 自动优先，支持手动指定；拉起前先探 `127.0.0.1:7240` 并做 5 秒去重。
+- 新增 `QrWifi` / `ScanActivity` / `WifiConnector`：扫仪表 Wi-Fi 二维码 → `WifiNetworkSpecifier` 连热点 → 自动投屏。
+- `WifiRoute` 增加 `from(Network)`；`ProjectionService` 增加 `connectScanned` 与「车联未就绪」等待。
+- `<queries>` 补全 CarWith / 荣耀 / vivo / CarLife 定制版的真实包名；新增相机、附近设备、位置权限。
+- 协议实现未改：`vendor/carlife/`、`PxcConnection`、`PxcProtocol`、`HondaMedia`、`MirrorSession` 逻辑不变。
+
 ## 0.3.0 起：只保留本田
 
 为了让代码和产品边界一致，删除了本分支用不到的全部上游实现：

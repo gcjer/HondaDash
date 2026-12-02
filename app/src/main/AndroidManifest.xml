@@ -5,21 +5,35 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <!-- 扫码连仪表热点：Android 10+ 用 WifiNetworkSpecifier，13+ 用 NEARBY_WIFI_DEVICES。 -->
+    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES"
+        android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="32" />
+    <!-- 扫仪表屏幕上的 Wi-Fi 二维码。 -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+
+    <!-- Android 11+ 包可见性：不声明就查不到对应车联 App。 -->
     <queries>
         <package android:name="com.oplus.ocar" />
-        <package android:name="com.baidu.carlife.oppo" />
+        <package android:name="com.coloros.ocar" />
+        <package android:name="com.oppo.ocar" />
+        <package android:name="com.oplus.car" />
         <package android:name="com.baidu.carlife" />
-        <package android:name="com.xiaomi.carwith" />
-        <package android:name="com.miui.carwith" />
-        <package android:name="com.vivo.incar" />
+        <package android:name="com.baidu.carlife.custom" />
+        <package android:name="com.baidu.carlife.oppo" />
+        <package android:name="com.baidu.carlife.honor" />
+        <package android:name="com.miui.carlink" />
+        <package android:name="com.hihonor.auto" />
         <package android:name="com.vivo.car.networking" />
-        <package android:name="com.huawei.hicar" />
-        <package android:name="com.huawei.auto" />
+        <package android:name="com.vivo.carlauncher" />
     </queries>
 
     <application
@@ -59,6 +73,10 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity
+            android:name=".ScanActivity"
+            android:exported="false"
+            android:theme="@style/Theme.HondaDash" />
     </application>
 
 </manifest>
