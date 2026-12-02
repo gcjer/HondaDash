@@ -798,8 +798,10 @@ class MainActivity : ComponentActivity() {
                     onClick = {
                         if (state.carLifeRunning) service.stopCarLife()
                         else {
-                            service.startCarLife(withInstrument = true)
+                            // 先把车联 App 拉到前台，再等它监听；没有连仪表时不要自动去探测
+                            // 当前 Wi-Fi 的网关（家庭路由器不是仪表，会刷一屏连接失败）。
                             openCarLife(this@MainActivity, service)
+                            service.startCarLife(withInstrument = state.connected)
                         }
                     },
                     enabled = source != null || state.carLifeRunning,
@@ -819,12 +821,22 @@ class MainActivity : ComponentActivity() {
                     ) {
                         Text("扫码连仪表 Wi-Fi 并投屏")
                     }
+                    TextButton(
+                        onClick = { openCarLife(this@MainActivity, service) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("打开 " + (source?.title ?: "车联 App") + "（自动打开失败时用）")
+                    }
                 }
             }
         }
 
         Card {
             Item("仪表", if (state.connected) "已连接" else if (state.connecting) "连接中…" else "未连接") { openInstrument() }
+            if (!state.connected && !state.connecting) {
+                Separator()
+                Item("连接当前 Wi-Fi 上的仪表", "已加入仪表热点时点这里") { service.connectWifi() }
+            }
             if (state.connected) {
                 Separator()
                 Item(
@@ -1378,6 +1390,14 @@ class MainActivity : ComponentActivity() {
     private fun openCarLife(activity: Activity, service: ProjectionService) {
         val known = CarLifeSource.installed(activity)
         val chosen = CarLifeSource.primary(activity)
+        chosen?.packages?.forEach { pkg ->
+            runCatching {
+                val info = activity.packageManager.getPackageInfo(pkg, android.content.pm.PackageManager.GET_ACTIVITIES)
+                val names = info.activities?.filter { it.exported }?.map { it.name }.orEmpty()
+                service.record("[SENDER] $pkg v${info.versionName ?: "?"} exported Activity：" +
+                    names.take(16).joinToString(", ").ifBlank { "无" })
+            }
+        }
         val current = service.state.value
         val size = current.dashWidth to current.dashHeight
         service.record("车联组件：" + (known.joinToString("、") { it.title }.ifBlank { "未检测到" })
@@ -1385,14 +1405,19 @@ class MainActivity : ComponentActivity() {
             + " · 启动时携带尺寸 " + size.first + "×" + size.second
             + if (current.learned.isBlank()) "（兜底值，尚未连过仪表）" else "（车机上报值）")
         if (CarLifeProbe.portOpen(7240, 120)) {
-            service.record("[SENDER] 本机 CarLife 已在监听 7240，不用再打开")
-            android.widget.Toast.makeText(activity, "车联已在运行", android.widget.Toast.LENGTH_SHORT).show()
-            return
+            service.record("[SENDER] 7240 已在监听（" + CarLifeProbe.ownerLabel(activity) + "），仍打开界面")
         }
-        val opened = SenderRouter.launch(activity, size) { service.record(it) }
+        val opened = SenderRouter.launch(activity, size, force = true) { service.record(it) }
         if (!opened) {
-            service.record("[SENDER] 没有可打开的车联组件；请安装小米 CarWith、荣耀车联、vivo 智能车载、OPPO Car+ 或百度 CarLife+")
-            android.widget.Toast.makeText(activity, "未检测到可用的车联 App", android.widget.Toast.LENGTH_LONG).show()
+            if (chosen != null) {
+                service.record("[SENDER] " + chosen.title + " 已安装但自动打开失败；请在桌面或系统设置里手动打开")
+                android.widget.Toast.makeText(
+                    activity, "请在桌面手动打开 " + chosen.title, android.widget.Toast.LENGTH_LONG,
+                ).show()
+            } else {
+                service.record("[SENDER] 没有可打开的车联组件；请安装小米 CarWith、荣耀车联、vivo 智能车载、OPPO Car+ 或百度 CarLife+")
+                android.widget.Toast.makeText(activity, "未检测到可用的车联 App", android.widget.Toast.LENGTH_LONG).show()
+            }
         } else {
             service.record("[SENDER] 已请求打开：" + (chosen?.title ?: "车联"))
         }

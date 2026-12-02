@@ -74,6 +74,8 @@ internal object Launch {
         for (activity in ranked) {
             if (component(context, pkg, activity.name, size, log)) return true
         }
+        val visible = activities.filter { it.exported }.map { it.name }
+        log("[SENDER] $pkg 可见的 exported Activity：" + (visible.take(12).joinToString(", ").ifBlank { "无" }))
         return app(context, pkg, size, log)
     }
 
@@ -215,10 +217,12 @@ internal object CarPlusSender : Sender {
     override val brandKeys = listOf("oppo", "oneplus", "realme", "oplus")
     override val hint = "在「智慧车载」里连接，并把自定义分辨率设成仪表尺寸"
 
-    private val entries = listOf(
-        "com.oplus.ocar.CarlifeActivity",
-        "com.oplus.ocar.settings.connect.ConnectTypeRouteActivity",
-        "com.oplus.ocar.carmode.CarModeActivity",
+    // OnePlus / OPPO（ColorOS/OxygenOS）上 `CarlifeActivity` 会起 CarLife 内核但可能不显示界面；
+    // 先试「连接方式」页，再退回 CarLife / 车机模式页。四个包名共用同一套类名后缀。
+    private val entrySuffixes = listOf(
+        ".settings.connect.ConnectTypeRouteActivity",
+        ".CarlifeActivity",
+        ".carmode.CarModeActivity",
     )
 
     override fun isInstalled(context: Context) = packages.any { Launch.installed(context, it) }
@@ -226,10 +230,8 @@ internal object CarPlusSender : Sender {
     override fun launch(context: Context, size: Pair<Int, Int>?, log: (String) -> Unit): Boolean {
         for (pkg in packages) {
             if (!Launch.installed(context, pkg)) continue
-            if (pkg == "com.oplus.ocar") {
-                for (activity in entries) {
-                    if (Launch.component(context, pkg, activity, size, log)) return true
-                }
+            for (suffix in entrySuffixes) {
+                if (Launch.component(context, pkg, pkg + suffix, size, log)) return true
             }
             if (Launch.best(context, pkg, size, log)) return true
         }

@@ -415,16 +415,16 @@ class ProjectionService : Service() {
         receiver.execute {
             // 车联 App 没在监听时先把它拉起来：小米 CarWith / 荣耀车联 / vivo 智能车载 / OPPO Car+ / 百度 CarLife。
             if (CarLifeProbe.open().size < CarLifeProbe.PORTS.size) {
-                val sender = CarLifeSource.primary(this)
-                record("[SENDER] " + (sender?.title ?: "车联 App") + " 还没在监听，尝试拉起")
-                SenderRouter.launch(this, null) { line -> record(line) }
-                val open = waitForPorts(20, 300)
+                // 车联 App 由前台 Activity 拉起（Android 10+ 后台启动 Activity 会被拦），
+                // 这里只负责等它开始监听。
+                record("[SENDER] 等待 " + (CarLifeSource.primary(this)?.title ?: "车联 App") + " 开始监听…")
+                val open = waitForPorts(30, 300)
                 record("[SENDER] CarLife 端口：" + CarLifeProbe.describe(open)
                     + " · 监听者=" + CarLifeProbe.ownerLabel(this))
                 if (open.size < CarLifeProbe.PORTS.size) {
                     main.post {
                         finishSource(session, "车联 App 未就绪：请打开 "
-                            + (sender?.title ?: "车联 App") + "，进入「无线连接」后重试")
+                            + (CarLifeSource.primary(this)?.title ?: "车联 App") + "，进入「无线连接」后重试")
                     }
                     return@execute
                 }

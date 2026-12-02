@@ -88,13 +88,22 @@ internal object SenderRouter {
      *
      * @return true 表示「引擎已就绪」或「已成功拉起」，可以继续等端口。
      */
-    fun launch(context: Context, size: Pair<Int, Int>? = null, log: (String) -> Unit): Boolean {
-        if (CarLifeProbe.portOpen(7240, 120)) {
+    fun launch(
+        context: Context,
+        size: Pair<Int, Int>? = null,
+        force: Boolean = false,
+        log: (String) -> Unit,
+    ): Boolean {
+        // force = 用户明确点了「启动 / 扫码」：即使 CarLife 引擎已在后台监听，也要把界面拉到前台。
+        if (!force && CarLifeProbe.portOpen(7240, 120)) {
             log("[SENDER] 本机 CarLife 已在监听 7240，不再拉起")
             return true
         }
+        if (force && CarLifeProbe.portOpen(7240, 120)) {
+            log("[SENDER] 7240 已在监听（" + CarLifeProbe.ownerLabel(context) + "），按用户操作打开界面")
+        }
         val now = SystemClock.elapsedRealtime()
-        if (lastLaunchAt != 0L && now - lastLaunchAt < 5_000) {
+        if (!force && lastLaunchAt != 0L && now - lastLaunchAt < 5_000) {
             log("[SENDER] 发送端刚已拉起，跳过重复启动")
             return true
         }
