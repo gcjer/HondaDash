@@ -1293,39 +1293,6 @@ class MainActivity : ComponentActivity() {
                 service?.clearLearned()
             }
             Separator()
-            var audioMenu by remember { mutableStateOf(false) }
-            var audioMode by remember { mutableStateOf(AudioRoute.get(this@MainActivity)) }
-            Box {
-                Item("声音输出", audioMode.label) { audioMenu = true }
-                DropdownMenu(audioMenu, { audioMenu = false }) {
-                    AudioRoute.Mode.entries.forEach { mode ->
-                        DropdownMenuItem(text = { Text(mode.label) }, onClick = {
-                            AudioRoute.set(this@MainActivity, mode)
-                            audioMode = mode
-                            service?.record("声音输出：" + mode.label + "（下次音频启动生效）")
-                            audioMenu = false
-                        })
-                    }
-                }
-            }
-            Separator()
-            Item("修复蓝牙音乐", "投屏后没声音时点一次") {
-                val result = AudioRouteFix.fix(this@MainActivity)
-                service?.record(result)
-                android.widget.Toast.makeText(this@MainActivity, result, android.widget.Toast.LENGTH_LONG).show()
-            }
-            Separator()
-            Item("声音没声？", "车联 App 里关闭「互联通道传输音频」") {
-                onShow(
-                    "投屏没声音",
-                    "最快的办法：在智慧车载（Car+）/ CarWith / 车联 App 的设置里关闭「互联通道传输音频」，" +
-                        "把声音输出改成手机或蓝牙；需要车机出声时再打开。\n\n" +
-                        "HondaDash 只负责投视频；关闭后手机的音乐、导航会继续走手机扬声器或耳机。\n\n" +
-                        "如果已经关闭还是没声，再点「修复蓝牙音乐」复位音频通道。",
-                    null,
-                )
-            }
-            Separator()
             Item("手机网络", NetworkStatus.summary(this@MainActivity)) {
                 val warning = NetworkStatus.carWifiWarning(this@MainActivity)
                 onShow(

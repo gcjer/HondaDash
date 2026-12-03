@@ -373,30 +373,17 @@ internal class CarLifeAudio(
         val outputs = runCatching {
             manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
         }.getOrDefault(emptyList())
-        val mode = AudioRoute.get(appContext)
-        val preferred = when (mode) {
-            AudioRoute.Mode.SPEAKER -> listOf(
-                AudioDeviceInfo.TYPE_BUILTIN_SPEAKER,
-            )
-            AudioRoute.Mode.BLUETOOTH -> listOf(
-                AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
-                AudioDeviceInfo.TYPE_BLE_HEADSET,
-            )
-            AudioRoute.Mode.AUTO -> listOf(
-                AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
-                AudioDeviceInfo.TYPE_BLE_HEADSET,
-                AudioDeviceInfo.TYPE_USB_HEADSET,
-                AudioDeviceInfo.TYPE_WIRED_HEADSET,
-                AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
-                AudioDeviceInfo.TYPE_BUILTIN_SPEAKER,
-            )
-        }
+        val preferred = listOf(
+            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+            AudioDeviceInfo.TYPE_BLE_HEADSET,
+            AudioDeviceInfo.TYPE_USB_HEADSET,
+            AudioDeviceInfo.TYPE_WIRED_HEADSET,
+            AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+            AudioDeviceInfo.TYPE_BUILTIN_SPEAKER,
+        )
         return preferred.firstNotNullOfOrNull { type ->
             outputs.firstOrNull { it.type == type }
-        } ?: if (mode == AudioRoute.Mode.BLUETOOTH) {
-            log("CarLife 音频：没有可用的蓝牙 A2DP 输出，改用系统默认")
-            null
-        } else null
+        }
     }
 
     private fun typeName(type: Int): String = when (type) {
