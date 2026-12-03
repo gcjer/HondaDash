@@ -29,12 +29,28 @@ internal class CarLifeAudio(private val log: (String) -> Unit) {
     private var ttsRate = 16_000
     private var ttsChannels = 1
     private var loggedInit = false
+    private var loggedMediaPackets = 0
+    private var loggedTtsPackets = 0
 
     fun onFrame(isTts: Boolean, messageId: Int, body: ByteArray) {
         if (body.isEmpty()) return
+        val packetCount = if (isTts) loggedTtsPackets else loggedMediaPackets
+        if (packetCount < 6) {
+            if (isTts) loggedTtsPackets++ else loggedMediaPackets++
+            log(
+                "CarLife 音频包 " + (if (isTts) "TTS" else "MEDIA")
+                    + " id=0x" + Integer.toHexString(messageId) + " len=" + body.size
+                    + " head=" + hex(body, 12),
+            )
+        }
         when (messageId) {
             MSG_MEDIA_INIT, MSG_TTS_INIT -> {
-                val parsed = parseInit(body) ?: return
+                val parsed = parseInit(body)
+                if (parsed == null) {
+                    log("CarLife 音频初始化无法解析 id=0x" + Integer.toHexString(messageId)
+                        + " len=" + body.size + " head=" + hex(body, 24))
+                    return
+                }
                 synchronized(lock) {
                     if (isTts || messageId == MSG_TTS_INIT) {
                         ttsRate = parsed.first
@@ -169,6 +185,9 @@ internal class CarLifeAudio(private val log: (String) -> Unit) {
         if (bits != 8 && bits != 16) bits = 16
         return rate to channels
     }
+
+    private fun hex(bytes: ByteArray, limit: Int): String =
+        bytes.take(limit).joinToString("") { "%02x".format(it) }
 
     private companion object {
         const val MSG_MEDIA_INIT = 0x30001
