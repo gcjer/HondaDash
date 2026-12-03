@@ -4,7 +4,9 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.hardware.camera2.CaptureRequest
 import android.os.Bundle
 import android.util.Size
 import android.util.TypedValue
@@ -15,6 +17,8 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
@@ -28,7 +32,9 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
 import com.google.zxing.MultiFormatReader
+import com.google.zxing.LuminanceSource
 import com.google.zxing.PlanarYUVLuminanceSource
+import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -50,6 +56,19 @@ class ScanActivity : ComponentActivity() {
     private var analysis: ImageAnalysis? = null
     private var handled = false
     private val worker = Executors.newSingleThreadExecutor()
+    private val pickImage = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri == null) return@registerForActivityResult
+        worker.execute {
+            val text = decodeImage(uri)
+            runOnUiThread {
+                if (text.isNullOrBlank()) {
+                    Toast.makeText(this, "图片里没有识别到二维码，换一张清晰的截图试试", Toast.LENGTH_LONG).show()
+                } else {
+                    onText(text)
+                }
+            }
+        }
+    }
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
             startCamera()
@@ -79,8 +98,21 @@ class ScanActivity : ComponentActivity() {
         }
         preview = view
         root.addView(view)
+        val gallery = TextView(this).apply {
+            text = "相册"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            setPadding((20 * resources.displayMetrics.density).toInt(), (16 * resources.displayMetrics.density).toInt(),
+                (20 * resources.displayMetrics.density).toInt(), (16 * resources.displayMetrics.density).toInt())
+            setOnClickListener { pickImage.launch("image/*") }
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.START,
+            )
+        }
+        root.addView(gallery)
         val hint = TextView(this).apply {
-            text = "把仪表屏幕上的 Wi-Fi 二维码放进取景框"
+            text = "把仪表屏幕上的 Wi-Fi 二维码放进取景框；扫不上可点左上角「相册」选截图"
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             gravity = Gravity.CENTER
@@ -107,6 +139,7 @@ class ScanActivity : ComponentActivity() {
         return root
     }
 
+    @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
     private fun startCamera() {
         val context = this
         val future = ProcessCameraProvider.getInstance(this)
@@ -121,20 +154,28 @@ class ScanActivity : ComponentActivity() {
             val previewUseCase = Preview.Builder().build().also {
                 it.setSurfaceProvider(preview?.surfaceProvider)
             }
-            val analyzer = ImageAnalysis.Builder()
+            val analysisBuilder = ImageAnalysis.Builder()
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                // 限制分析分辨率：1080p 每帧要复制两次亮度平面，扫码没必要。
+                // 保留细节给 QR，同时别用最高分辨率拖慢每帧解码。
                 .setResolutionSelector(
                     ResolutionSelector.Builder()
                         .setResolutionStrategy(
                             ResolutionStrategy(
-                                Size(1280, 960),
+                                Size(1600, 1200),
                                 ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
                             ),
                         )
                         .build(),
                 )
-                .build()
+            // 仪表屏幕常有反光/偏暗，强制连续对焦，避免固定焦距扫不清。
+            runCatching {
+                Camera2Interop.Extender(analysisBuilder)
+                    .setCaptureRequestOption(
+                        CaptureRequest.CONTROL_AF_MODE,
+                        CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE,
+                    )
+            }
+            val analyzer = analysisBuilder.build()
                 .also { it.setAnalyzer(worker, QrAnalyzer { text -> runOnUiThread { onText(text) } }) }
             analysis = analyzer
             runCatching {
@@ -145,6 +186,40 @@ class ScanActivity : ComponentActivity() {
                 finish()
             }
         }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun decodeImage(uri: android.net.Uri): String? = runCatching {
+        contentResolver.openInputStream(uri)?.use { stream ->
+            val bitmap = BitmapFactory.decodeStream(stream) ?: return@use null
+            val width = bitmap.width
+            val height = bitmap.height
+            val pixels = IntArray(width * height)
+            bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+            bitmap.recycle()
+            val source = RGBLuminanceSource(width, height, pixels)
+            decodeSource(source)
+        }
+    }.getOrNull()
+
+    private fun decodeSource(source: LuminanceSource): String? {
+        val reader = MultiFormatReader().apply {
+            setHints(
+                mapOf(
+                    DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
+                    DecodeHintType.TRY_HARDER to true,
+                    DecodeHintType.ALSO_INVERTED to true,
+                ),
+            )
+        }
+        reader.reset()
+        val normal = runCatching {
+            reader.decodeWithState(BinaryBitmap(HybridBinarizer(source)))
+        }.getOrNull()
+        if (normal != null) return normal.text
+        reader.reset()
+        return runCatching {
+            reader.decodeWithState(BinaryBitmap(HybridBinarizer(source.invert())))
+        }.getOrNull()?.text
     }
 
     private fun onText(text: String) {
@@ -170,6 +245,7 @@ class ScanActivity : ComponentActivity() {
                 mapOf(
                     DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
                     DecodeHintType.TRY_HARDER to true,
+                    DecodeHintType.ALSO_INVERTED to true,
                 ),
             )
         }
@@ -207,8 +283,7 @@ class ScanActivity : ComponentActivity() {
                 val source = PlanarYUVLuminanceSource(
                     oriented, orientedWidth, orientedHeight, 0, 0, orientedWidth, orientedHeight, false,
                 )
-                val result = reader.decodeWithState(BinaryBitmap(HybridBinarizer(source)))
-                val value = result?.text
+                val value = decode(source)
                 if (!value.isNullOrBlank()) onText(value)
             } catch (_: Exception) {
                 // 没扫到/帧不完整都走这里，忽略即可。
@@ -217,6 +292,18 @@ class ScanActivity : ComponentActivity() {
                 busy.set(false)
                 image.close()
             }
+        }
+
+        private fun decode(source: LuminanceSource): String? {
+            reader.reset()
+            val normal = runCatching {
+                reader.decodeWithState(BinaryBitmap(HybridBinarizer(source)))
+            }.getOrNull()
+            if (normal != null) return normal.text
+            reader.reset()
+            return runCatching {
+                reader.decodeWithState(BinaryBitmap(HybridBinarizer(source.invert())))
+            }.getOrNull()?.text
         }
 
         /** 相机 YUV 帧不随屏幕旋转；按 rotationDegrees 把亮度平面转正，ZXing 才认竖着扫的二维码。 */

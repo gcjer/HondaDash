@@ -5,6 +5,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
@@ -107,6 +108,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.net.URLEncoder
 
 private const val SUMMARIZE_LIMIT = 220
 
@@ -181,16 +183,15 @@ class MainActivity : ComponentActivity() {
         val message: String,
         val update: AndroidUpdates.Update? = null,
         val url: String? = null,
+        val updatePrompt: Boolean = false,
     )
 
     @Composable
     private fun Interface() {
         var page by rememberSaveable { mutableStateOf(Page.HOME) }
         var fullscreen by rememberSaveable { mutableStateOf(false) }
-        var automatic by remember {
-            mutableStateOf(getSharedPreferences("android_updates", MODE_PRIVATE).getBoolean("enabled", false))
-        }
         var checking by remember { mutableStateOf(false) }
+        var autoChecked by rememberSaveable { mutableStateOf(false) }
         var accelerated by remember { mutableStateOf(GithubFetch.accelerated(this@MainActivity)) }
         var detail by remember { mutableStateOf<Detail?>(null) }
         var install by remember { mutableStateOf<Installing?>(null) }
@@ -331,17 +332,25 @@ class MainActivity : ComponentActivity() {
                     AndroidUpdates.markChecked(this@MainActivity, true)
                     val current = projection?.state?.value
                     val stillIdle = current != null && !current.carLifeRunning && !current.outputRunning && !current.connecting
-                    if (manual || (resumed && stillIdle && automatic && update != null &&
-                            update.build > BuildConfig.VERSION_CODE && update.minSdk <= Build.VERSION.SDK_INT)) {
+                    val newVersion = update != null &&
+                        update.build > BuildConfig.VERSION_CODE &&
+                        update.minSdk <= Build.VERSION.SDK_INT
+                    val ignored = update != null && AndroidUpdates.isIgnored(this@MainActivity, update)
+                    if (manual || (resumed && stillIdle && newVersion && !ignored)) {
                         val title = when {
                             update == null -> "尚无 Android 发布"
                             update.build <= BuildConfig.VERSION_CODE -> "已是最新版本"
                             update.minSdk > Build.VERSION.SDK_INT -> "发现更新 · 系统版本不兼容"
                             else -> "发现新版本"
                         }
-                        detail = Detail(title, update?.notes.orEmpty().ifBlank {
-                            if (update == null) "公开发布后，可在这里查看版本与下载入口。" else update.release.name
-                        }, update)
+                        detail = Detail(
+                            title,
+                            update?.notes.orEmpty().ifBlank {
+                                if (update == null) "公开发布后，可在这里查看版本与下载入口。" else update.release.name
+                            },
+                            update,
+                            updatePrompt = newVersion,
+                        )
                     }
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                     throw cancelled
@@ -379,9 +388,11 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(page) {
             if (page == Page.SETTINGS && ports == "—") probePorts()
         }
-        LaunchedEffect(resumed, idle, automatic, checking, page) {
-            if (resumed && idle && automatic && !checking && page == Page.HOME && AndroidUpdates.isDue(this@MainActivity)) {
-                delay(2_000)
+        LaunchedEffect(resumed, idle, page) {
+            // 每次真正打开 App（不是切页面/转屏）检查一次；失败不反复打扰。
+            if (resumed && idle && page == Page.HOME && !autoChecked) {
+                autoChecked = true
+                delay(1_500)
                 check(false)
             }
         }
@@ -484,7 +495,7 @@ class MainActivity : ComponentActivity() {
                                     onShow = { title, message, url -> detail = Detail(title, message, url = url) },
                                 )
                                 Page.SETTINGS -> Settings(
-                                    state = state, idle = idle, automatic = automatic, accelerated = accelerated,
+                                    state = state, idle = idle, accelerated = accelerated,
                                     onScan = { scan() },
                                     onPickActivity = {
                                         activityPicker = SenderRouter.activities(
@@ -496,11 +507,6 @@ class MainActivity : ComponentActivity() {
                                         guide = VendorGuides.forSender(CarLifeSource.primary(this@MainActivity))
                                     },
                                     onDonate = { page = Page.DONATE },
-                                    onAutomatic = {
-                                        automatic = it
-                                        getSharedPreferences("android_updates", MODE_PRIVATE).edit()
-                                            .putBoolean("enabled", it).apply()
-                                    },
                                     onAccelerated = {
                                         accelerated = it
                                         GithubFetch.setAccelerated(this@MainActivity, it)
@@ -594,15 +600,28 @@ class MainActivity : ComponentActivity() {
                 },
                 confirmButton = {
                     val update = shown.update
-                    when {
-                        update != null && update.build > BuildConfig.VERSION_CODE && update.minSdk <= Build.VERSION.SDK_INT ->
-                            TextButton(onClick = { detail = null; startDownload(update) }) { Text("下载并安装") }
-                        update != null -> TextButton(onClick = { detail = null; open(update.release.url) }) { Text("发布详情") }
-                        shown.url != null -> TextButton(onClick = { detail = null; open(shown.url) }) { Text("打开链接") }
-                        else -> TextButton(onClick = { detail = null }) { Text("完成") }
+                    if (shown.updatePrompt && update != null) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            TextButton(onClick = { detail = null; startDownload(update) }) { Text("现在更新") }
+                            TextButton(onClick = { detail = null }) { Text("下次再说") }
+                            TextButton(onClick = {
+                                AndroidUpdates.ignore(this@MainActivity, update)
+                                detail = null
+                            }) { Text("此版本不再提醒") }
+                        }
+                    } else {
+                        when {
+                            update != null && update.build > BuildConfig.VERSION_CODE && update.minSdk <= Build.VERSION.SDK_INT ->
+                                TextButton(onClick = { detail = null; startDownload(update) }) { Text("下载并安装") }
+                            update != null -> TextButton(onClick = { detail = null; open(update.release.url) }) { Text("发布详情") }
+                            shown.url != null -> TextButton(onClick = { detail = null; open(shown.url) }) { Text("打开链接") }
+                            else -> TextButton(onClick = { detail = null }) { Text("完成") }
+                        }
                     }
                 },
-                dismissButton = if (shown.update != null || shown.url != null) {
+                dismissButton = if (shown.updatePrompt) {
+                    null
+                } else if (shown.update != null || shown.url != null) {
                     { TextButton(onClick = { detail = null }) { Text("关闭") } }
                 } else null,
             )
@@ -1111,14 +1130,12 @@ class MainActivity : ComponentActivity() {
     private fun Settings(
         state: ProjectionState,
         idle: Boolean,
-        automatic: Boolean,
         accelerated: Boolean,
         onScan: () -> Unit,
         onPickActivity: () -> Unit,
         onDiagnose: () -> Unit,
         onGuide: () -> Unit,
         onDonate: () -> Unit,
-        onAutomatic: (Boolean) -> Unit,
         onAccelerated: (Boolean) -> Unit,
         service: ProjectionService?,
         onCheck: () -> Unit,
@@ -1334,8 +1351,6 @@ class MainActivity : ComponentActivity() {
 
         Section("更新")
         Card {
-            Item("自动检查更新", trailing = { Switch(automatic, onCheckedChange = onAutomatic) })
-            Separator()
             Item(
                 "GitHub 加速",
                 if (accelerated) "已开启" else "直连",
@@ -1412,16 +1427,21 @@ class MainActivity : ComponentActivity() {
             note = "推荐 · 支持信用卡 / 花呗",
             image = R.drawable.donation_alipay,
             ratio = 700f / 710f,
+            action = {
+                OutlinedButton(onClick = { openAlipayDonation() }) {
+                    Text("用支付宝打开")
+                }
+            },
         )
         DonationCard(
-            title = "微信支付",
+            title = "微信赞赏码",
             note = "扫码请作者喝杯咖啡",
             image = R.drawable.donation_wechat,
-            ratio = 500f / 660f,
+            ratio = 1f,
         )
 
         Text(
-            "二维码只用于捐赠，不会获取任何支付信息。长按图片保存，或截图后用支付宝 / 微信扫一扫。",
+            "二维码只用于赞赏/捐赠，不会获取任何支付信息。长按图片保存，或截图后用支付宝 / 微信扫一扫。",
             Modifier.padding(horizontal = 4.dp),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1429,7 +1449,13 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun DonationCard(title: String, note: String, image: Int, ratio: Float) {
+    private fun DonationCard(
+        title: String,
+        note: String,
+        image: Int,
+        ratio: Float,
+        action: (@Composable () -> Unit)? = null,
+    ) {
         Card {
             Column(
                 Modifier.fillMaxWidth().padding(20.dp),
@@ -1446,8 +1472,31 @@ class MainActivity : ComponentActivity() {
                         .clip(RoundedCornerShape(16.dp)),
                     contentScale = ContentScale.Fit,
                 )
+                action?.invoke()
             }
         }
+    }
+
+    /** 支付宝收款码解出的直达链接；优先用 alipays scheme，失败再退回网页。 */
+    private fun openAlipayDonation() {
+        val qr = "https://qr.alipay.com/2m618677wdnlhsqsdyo9gf8"
+        val encoded = runCatching { URLEncoder.encode(qr, "UTF-8") }.getOrDefault(qr)
+        val candidates = listOf(
+            "alipays://platformapi/startapp?saId=10000007&qrcode=$encoded",
+            "alipayqr://platformapi/startapp?saId=10000007&qrcode=$encoded",
+            qr,
+        )
+        for (target in candidates) {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(target))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (packageManager.resolveActivity(intent, 0) == null) continue
+            if (runCatching { startActivity(intent) }.isSuccess) return
+        }
+        android.widget.Toast.makeText(
+            this,
+            "没有找到支付宝，或系统拦截了跳转；请直接扫上面的二维码。",
+            android.widget.Toast.LENGTH_LONG,
+        ).show()
     }
 
     // ------------------------------------------------------------------ 日志

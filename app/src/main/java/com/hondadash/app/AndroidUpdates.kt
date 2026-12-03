@@ -19,6 +19,7 @@ internal object AndroidUpdates {
     private const val MANIFEST = "update.json"
     private const val DAY = 24 * 60 * 60 * 1000L
     private const val RETRY = 15 * 60 * 1000L
+    private const val IGNORED_BUILD = "ignored_build"
     private val safeTag = Regex("v[0-9]+(?:\\.[0-9]+){1,2}")
     private val safeApk = Regex("[a-zA-Z0-9._-]+\\.apk")
     private val digest = Regex("[a-fA-F0-9]{64}")
@@ -51,6 +52,16 @@ internal object AndroidUpdates {
             .putLong("next_check", System.currentTimeMillis() + if (success) DAY else RETRY)
             .apply()
     }
+
+    /** 用户点「此版本不再提醒」后，只静默这个构建号；更高版本会重新提示。 */
+    fun ignore(context: Context, update: Update) {
+        context.getSharedPreferences("android_updates", Context.MODE_PRIVATE).edit()
+            .putInt(IGNORED_BUILD, update.build).apply()
+    }
+
+    fun isIgnored(context: Context, update: Update): Boolean =
+        context.getSharedPreferences("android_updates", Context.MODE_PRIVATE)
+            .getInt(IGNORED_BUILD, 0) == update.build
 
     suspend fun inspect(context: Context): Update? = withContext(Dispatchers.IO) {
         val latest = JSONObject(GithubFetch.readText(context, "$API/latest", 1024 * 1024))
