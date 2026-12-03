@@ -86,7 +86,7 @@ internal object GithubFetch {
 
     /** 简单 GET，带大小上限与超时；用于读取更新清单。 */
     fun readText(context: Context, url: String, limit: Int): String = withFallback(context, url) { candidate ->
-        val connection = (URL(candidate).openConnection() as HttpURLConnection).apply {
+        val connection = (NetworkStatus.openConnection(context, candidate) as HttpURLConnection).apply {
             connectTimeout = 10_000
             readTimeout = 15_000
             instanceFollowRedirects = true

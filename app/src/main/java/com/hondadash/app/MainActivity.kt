@@ -1022,6 +1022,15 @@ class MainActivity : ComponentActivity() {
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (state.connected) {
+                        NetworkStatus.carWifiWarning(this@MainActivity)?.let { warning ->
+                            Text(
+                                warning,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
                     OutlinedButton(
                         onClick = onScan,
                         modifier = Modifier.fillMaxWidth().height(48.dp),
@@ -1241,6 +1250,34 @@ class MainActivity : ComponentActivity() {
             Separator()
             Item("清除学习尺寸", state.learned.ifBlank { "暂无" }, enabled = service != null) {
                 service?.clearLearned()
+            }
+            Separator()
+            Item("修复蓝牙音乐", "投屏后没声音时点一次") {
+                val result = AudioRouteFix.fix(this@MainActivity)
+                service?.record(result)
+                android.widget.Toast.makeText(this@MainActivity, result, android.widget.Toast.LENGTH_LONG).show()
+            }
+            Separator()
+            Item("手机网络", NetworkStatus.summary(this@MainActivity)) {
+                val warning = NetworkStatus.carWifiWarning(this@MainActivity)
+                onShow(
+                    "手机网络",
+                    buildString {
+                        appendLine("当前：" + NetworkStatus.summary(this@MainActivity))
+                        appendLine()
+                        if (warning != null) {
+                            appendLine(warning)
+                            appendLine()
+                        }
+                        appendLine("车机热点只用来投屏，不要让它当手机上网的默认网络。")
+                        appendLine("如果手机没网：")
+                        appendLine("1. 打开系统「移动数据」；")
+                        appendLine("2. 系统 Wi-Fi 里点车机热点，关闭「自动连接」或「智能切换移动数据」；")
+                        appendLine("3. 扫码连接时本应用申请的是本地网络，不会接管其它 App 的上网；")
+                        append("4. 仍然不行时，先开移动数据，再连车机热点。")
+                    },
+                    null,
+                )
             }
         }
 

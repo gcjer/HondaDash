@@ -122,6 +122,9 @@ public final class CarLifeLink {
         /** 一帧 H.264（Annex-B，已解密）。 */
         void onVideoFrame(byte[] data, long timestampSec);
 
+        /** 一帧 CarLife 音频（已解密）；tts=true 是导航播报，否则是媒体音频。 */
+        void onAudio(boolean tts, int messageId, byte[] body);
+
         /** 会话结束（正常停止或出错）。 */
         void onClosed(String reason);
     }
@@ -464,10 +467,19 @@ public final class CarLifeLink {
                 break;
             }
             case MEDIA:
-            case TTS:
+            case TTS: {
+                byte[] audioBody = f.body;
+                if (encryptionOn && audioBody.length > 0) {
+                    audioBody = tryDecrypt(audioBody, "AUDIO " + f.channel);
+                }
+                if (audioBody.length > 0) {
+                    callback.onAudio(f.channel == Channel.TTS, f.messageId, audioBody);
+                }
+                break;
+            }
             case VR:
             case DATA:
-                // 本应用不转发音频，只做统计与丢弃
+                // VR 语音识别与 DATA 本应用不使用
                 break;
             default:
                 break;

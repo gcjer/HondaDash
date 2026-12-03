@@ -44,7 +44,7 @@ internal object UpdateInstaller {
         var lastError: Exception? = null
         for (candidate in GithubFetch.candidates(context, update.download)) {
             try {
-                fetch(candidate, target, update.size, onProgress)
+                fetch(context, candidate, target, update.size, onProgress)
                 lastSource = GithubFetch.label(candidate)
                 GithubFetch.remember(context, update.download, candidate)
                 break
@@ -73,8 +73,14 @@ internal object UpdateInstaller {
         target
     }
 
-    private fun fetch(url: String, target: File, expectedSize: Long, onProgress: (Int) -> Unit) {
-        val connection = (URL(url).openConnection() as HttpsURLConnection).apply {
+    private fun fetch(
+        context: Context,
+        url: String,
+        target: File,
+        expectedSize: Long,
+        onProgress: (Int) -> Unit,
+    ) {
+        val connection = (NetworkStatus.openConnection(context, url) as HttpsURLConnection).apply {
             connectTimeout = 12_000
             readTimeout = 20_000
             instanceFollowRedirects = true

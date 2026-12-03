@@ -680,6 +680,7 @@ class ProjectionService : Service() {
     ) : CarLifeLink.Callback, H264Decoder.Listener, CarLifeEngine {
         val link = CarLifeLink(this, canvasWidth, canvasHeight, fps)
         private val surfaceDecoder = SurfaceAvcDecoder(main)
+        private val audio = CarLifeAudio { message -> record(message) }
         private var instrumentDecoder: H264Decoder? = null
         private var instrumentWaitingForKey = false
         private var sps: ByteArray? = null
@@ -735,6 +736,10 @@ class ProjectionService : Service() {
         }
 
         @Synchronized
+        override fun onAudio(tts: Boolean, messageId: Int, body: ByteArray) {
+            if (!closed) audio.onFrame(tts, messageId, body)
+        }
+
         override fun onVideoFrame(data: ByteArray, timestampSec: Long) {
             if (closed) return
             try {
@@ -837,6 +842,7 @@ class ProjectionService : Service() {
         override fun close() {
             closed = true
             link.stop()
+            audio.close()
             surfaceDecoder.closeCodec()
             instrumentDecoder?.release()
             instrumentDecoder = null
@@ -858,6 +864,7 @@ class ProjectionService : Service() {
         private val link = CarlifePlusLink()
         private val frames = AvcStream { annexB, ts, _ -> onAccessUnit(annexB, ts) }
         private val surfaceDecoder = SurfaceAvcDecoder(main)
+        private val audio = CarLifeAudio { message -> record(message) }
         private var instrumentDecoder: H264Decoder? = null
         private var instrumentWaitingForKey = false
         private var sps: ByteArray? = null
@@ -892,6 +899,10 @@ class ProjectionService : Service() {
         }
 
         override fun onFrame(frame: CarlifeFrame) {
+            if (frame.channel == CarlifeChannel.MEDIA || frame.channel == CarlifeChannel.TTS) {
+                audio.onFrame(frame.channel == CarlifeChannel.TTS, frame.messageId, frame.body)
+                return
+            }
             if (frame.channel == CarlifeChannel.VIDEO && frame.messageId == CarlifeChannel.MSG_VIDEO_CHUNK) {
                 try {
                     frames.feed(frame.body, frame.timestamp)
@@ -1048,6 +1059,7 @@ class ProjectionService : Service() {
         override fun close() {
             closed = true
             link.stop()
+            audio.close()
             frames.reset()
             surfaceDecoder.closeCodec()
             instrumentDecoder?.release()
