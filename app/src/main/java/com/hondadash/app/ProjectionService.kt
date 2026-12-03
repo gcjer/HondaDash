@@ -680,7 +680,7 @@ class ProjectionService : Service() {
     ) : CarLifeLink.Callback, H264Decoder.Listener, CarLifeEngine {
         val link = CarLifeLink(this, canvasWidth, canvasHeight, fps)
         private val surfaceDecoder = SurfaceAvcDecoder(main)
-        private val audio = CarLifeAudio { message -> record(message) }
+        private val audio = CarLifeAudio(this@ProjectionService) { message -> record(message) }
         private var instrumentDecoder: H264Decoder? = null
         private var instrumentWaitingForKey = false
         private var sps: ByteArray? = null
@@ -864,7 +864,7 @@ class ProjectionService : Service() {
         private val link = CarlifePlusLink()
         private val frames = AvcStream { annexB, ts, _ -> onAccessUnit(annexB, ts) }
         private val surfaceDecoder = SurfaceAvcDecoder(main)
-        private val audio = CarLifeAudio { message -> record(message) }
+        private val audio = CarLifeAudio(this@ProjectionService) { message -> record(message) }
         private var instrumentDecoder: H264Decoder? = null
         private var instrumentWaitingForKey = false
         private var sps: ByteArray? = null

@@ -1,7 +1,10 @@
 package com.hondadash.app
 
+import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioTrack
 
 /**
@@ -13,7 +16,12 @@ import android.media.AudioTrack
  * 表现为「投上了但蓝牙音乐没声音」；这里按手机当前音频输出播放
  * （连着车机 A2DP 就走蓝牙，否则走手机扬声器）。
  */
-internal class CarLifeAudio(private val log: (String) -> Unit) {
+internal class CarLifeAudio(
+    context: Context,
+    private val log: (String) -> Unit,
+) {
+    private val appContext = context.applicationContext
+    private val audioManager = appContext.getSystemService(AudioManager::class.java)
 
     private data class Track(
         val track: AudioTrack,
@@ -105,6 +113,17 @@ internal class CarLifeAudio(private val log: (String) -> Unit) {
 
     private fun create(rate: Int, channels: Int, tts: Boolean): Track? {
         val mask = if (channels == 1) AudioFormat.CHANNEL_OUT_MONO else AudioFormat.CHANNEL_OUT_STEREO
+        val mediaVolume = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: -1
+        val mediaMax = audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: -1
+        // 有些车联会把媒体音量压到 0，但导航音量正常；这时用导航通道兜底，至少能听见声音。
+        val fallbackToGuidance = !tts && mediaVolume == 0 &&
+            (audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0) == 0
+        val device = chooseDevice(tts)
+        val usage = if (tts || fallbackToGuidance) {
+            AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE
+        } else {
+            AudioAttributes.USAGE_MEDIA
+        }
         val min = AudioTrack.getMinBufferSize(rate, mask, AudioFormat.ENCODING_PCM_16BIT)
         if (min <= 0) {
             log("CarLife 音频不支持 ${rate}Hz ${channels}ch")
@@ -114,10 +133,7 @@ internal class CarLifeAudio(private val log: (String) -> Unit) {
             val track = AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(
-                            if (tts) AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE
-                            else AudioAttributes.USAGE_MEDIA,
-                        )
+                        .setUsage(usage)
                         .setContentType(
                             if (tts) AudioAttributes.CONTENT_TYPE_SPEECH
                             else AudioAttributes.CONTENT_TYPE_MUSIC,
@@ -134,8 +150,17 @@ internal class CarLifeAudio(private val log: (String) -> Unit) {
                 .setBufferSizeInBytes(min * 4)
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
+            if (device != null) {
+                val ok = runCatching { track.setPreferredDevice(device) }.getOrDefault(false)
+                if (!ok) log("CarLife 音频：无法选择输出设备 " + typeName(device.type))
+            }
             track.play()
-            log("CarLife 音频输出：${rate}Hz ${channels}ch")
+            log(
+                "CarLife 音频输出：${rate}Hz ${channels}ch · 设备=" +
+                    (device?.let { typeName(it.type) } ?: "系统默认") +
+                    " · 媒体音量=$mediaVolume/$mediaMax" +
+                    if (fallbackToGuidance) "（媒体音量为 0，改用导航通道）" else "",
+            )
             Track(track, rate, channels)
         }.onFailure {
             log("CarLife 音频通道打不开：" + (it.message ?: it.javaClass.simpleName))
@@ -150,6 +175,47 @@ internal class CarLifeAudio(private val log: (String) -> Unit) {
             releaseLocked(media)
             media = null
         }
+    }
+
+    private fun chooseDevice(tts: Boolean): AudioDeviceInfo? {
+        val manager = audioManager ?: return null
+        val outputs = runCatching {
+            manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
+        }.getOrDefault(emptyList())
+        val mode = AudioRoute.get(appContext)
+        val preferred = when (mode) {
+            AudioRoute.Mode.SPEAKER -> listOf(
+                AudioDeviceInfo.TYPE_BUILTIN_SPEAKER,
+            )
+            AudioRoute.Mode.BLUETOOTH -> listOf(
+                AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                AudioDeviceInfo.TYPE_BLE_HEADSET,
+            )
+            AudioRoute.Mode.AUTO -> listOf(
+                AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                AudioDeviceInfo.TYPE_BLE_HEADSET,
+                AudioDeviceInfo.TYPE_USB_HEADSET,
+                AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                AudioDeviceInfo.TYPE_BUILTIN_SPEAKER,
+            )
+        }
+        return preferred.firstNotNullOfOrNull { type ->
+            outputs.firstOrNull { it.type == type }
+        } ?: if (mode == AudioRoute.Mode.BLUETOOTH) {
+            log("CarLife 音频：没有可用的蓝牙 A2DP 输出，改用系统默认")
+            null
+        } else null
+    }
+
+    private fun typeName(type: Int): String = when (type) {
+        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "蓝牙 A2DP"
+        AudioDeviceInfo.TYPE_BLE_HEADSET -> "蓝牙 LE 耳机"
+        AudioDeviceInfo.TYPE_USB_HEADSET -> "USB 耳机"
+        AudioDeviceInfo.TYPE_WIRED_HEADSET -> "有线耳麦"
+        AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "有线耳机"
+        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "手机扬声器"
+        else -> "音频设备($type)"
     }
 
     private fun releaseLocked(value: Track?) {

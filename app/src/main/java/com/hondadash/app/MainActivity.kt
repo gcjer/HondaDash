@@ -1270,6 +1270,22 @@ class MainActivity : ComponentActivity() {
                 service?.clearLearned()
             }
             Separator()
+            var audioMenu by remember { mutableStateOf(false) }
+            var audioMode by remember { mutableStateOf(AudioRoute.get(this@MainActivity)) }
+            Box {
+                Item("声音输出", audioMode.label) { audioMenu = true }
+                DropdownMenu(audioMenu, { audioMenu = false }) {
+                    AudioRoute.Mode.entries.forEach { mode ->
+                        DropdownMenuItem(text = { Text(mode.label) }, onClick = {
+                            AudioRoute.set(this@MainActivity, mode)
+                            audioMode = mode
+                            service?.record("声音输出：" + mode.label + "（下次音频启动生效）")
+                            audioMenu = false
+                        })
+                    }
+                }
+            }
+            Separator()
             Item("修复蓝牙音乐", "投屏后没声音时点一次") {
                 val result = AudioRouteFix.fix(this@MainActivity)
                 service?.record(result)
