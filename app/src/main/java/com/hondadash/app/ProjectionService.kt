@@ -45,12 +45,10 @@ internal data class ProjectionState(
     val fps: Int = 20,
     val learned: String = "",
     val scale: StreamProfile.Scale = StreamProfile.Scale.FIT,
-    /** 向 CarLife 申请的分辨率：AUTO = 车机分辨率，其它为固定值。 */
-    val carlifeCanvas: String = "AUTO",
-    /** 最近一次协商结果，例如「768×432（请求 480×640 被忽略）」。 */
-    val carLifeCanvasResult: String = "",
     /** 仪表 IP：空 = 自动（当前 Wi-Fi 网关）。 */
     val dashIp: String = "",
+    /** 最近一次「探测车机尺寸」的结果，例如 480×638。 */
+    val dashProbeResult: String = "",
     /** CarLife 引擎：legacy = 现有 CarLifeLink；carone = 实验性 CarOne 七通道实现。 */
     val carLifeEngine: String = "legacy",
 
@@ -96,7 +94,6 @@ class ProjectionService : Service() {
                 dashWidth = HondaProfile.profile.width(),
                 dashHeight = HondaProfile.profile.height(),
                 learned = learnedLabel(),
-                carlifeCanvas = settings.getString("carlife_canvas", "AUTO") ?: "AUTO",
                 dashIp = settings.getString("dash_ip", "") ?: "",
                 carLifeEngine = settings.getString("carlife_engine", "legacy") ?: "legacy",
                 scale = when (settings.getString("scale", StreamProfile.Scale.FIT.name)) {
@@ -257,16 +254,6 @@ class ProjectionService : Service() {
         else StreamProfile(base.width(), base.height(), base.fps(), base.bitrate(), 0, 0, scale)
     }
 
-    internal fun selectCarLifeCanvas(value: String) {
-        if (source != null || output != null) return
-        settings.edit().putString("carlife_canvas", value).apply()
-        mutableState.update { it.copy(carlifeCanvas = value) }
-        record(
-            if (value == "AUTO") "画面源分辨率：自动（请求车机分辨率）"
-            else "画面源分辨率：固定 $value（仪表侧仍按车机分辨率输出）",
-        )
-    }
-
     internal fun selectScale(scale: StreamProfile.Scale) {
         if (state.value.outputRunning) return
         settings.edit().putString("scale", scale.name).apply()
@@ -280,6 +267,36 @@ class ProjectionService : Service() {
         })
     }
 
+    /**
+     * 只读探测仪表上报的原生尺寸（10921 + 10930），给不知道 CarLife / Car+ 该填多少的用户用。
+     * 不启动投屏，也不改任何尺寸设置。
+     */
+    internal fun probeDashboardSize() {
+        if (source != null || output != null) {
+            record("请先停止 CarLife / 投屏，再探测车机尺寸")
+            return
+        }
+        val base = route ?: runCatching { WifiRoute.current(this) }.getOrNull()
+        if (base == null) {
+            record("探测失败：请先加入仪表热点，或填写仪表 IP")
+            return
+        }
+        val local = base.local().hostAddress
+        val typed = (settings.getString("dash_ip", "") ?: "").trim()
+        val target = typed.ifEmpty { base.remote().hostAddress }
+        record("开始探测车机尺寸：仪表 " + target + ":10930（请让仪表停在投屏页面）")
+        receiver.execute {
+            try {
+                val result = PxcSizeProbe.probe(local, target, packageName)
+                record("车机尺寸：" + result.width + "×" + result.height
+                    + "（在 CarLife / Car+ 的显示设置里填这个值）")
+                mutableState.update { it.copy(dashProbeResult = result.width.toString() + "×" + result.height) }
+            } catch (error: Exception) {
+                record("车机尺寸探测失败：" + (error.message ?: error.javaClass.simpleName))
+            }
+        }
+    }
+
     internal fun clearLearned() {
         LearnedSizes.clear(this)
         mutableState.update {
@@ -288,55 +305,6 @@ class ProjectionService : Service() {
                 dashHeight = HondaProfile.profile.height())
         }
         record("已清除仪表尺寸记忆，下次连接重新学习")
-    }
-
-    /** 清空日志：文件 + 内存列表 + 历史导出文件，全都清掉，然后留一条"已清空"。 */
-    /**
-     * 无需车机即可验证：带尺寸启动车联 App → 等端口就绪 → 协商一次画布，看回包是不是车机尺寸。
-     * 用来判断「启动时携带尺寸」这条 Intent 路径有没有被 Car+ 接受。
-     */
-    internal fun testSourceResolution() {
-        if (source != null) {
-            record("请先停止 CarLife 会话再测试")
-            return
-        }
-        val learned = LearnedSizes.lookup(this)
-        val size = learned?.let { it.width to it.height }
-            ?: (state.value.dashWidth to state.value.dashHeight)
-        if (learned == null) {
-            record("还没有车机尺寸，本次按兜底 " + size.first + "×" + size.second + " 测试（够用来验证启动参数是否生效）")
-        }
-        record("测试画面源分辨率" + (size?.let { "（目标 ${it.first}×${it.second}）" } ?: ""))
-        receiver.execute {
-            if (CarLifeProbe.open().size < CarLifeProbe.PORTS.size) {
-                record("端口未就绪，带尺寸启动车联 App…")
-                val launched = CarLifeSource.launchAny(applicationContext, size)
-                record(if (!launched) "未检测到可启动的车联 App" else "已请求启动车联 App，等待端口…")
-            }
-            val open = waitForPorts(10, 800)
-            record("CarLife 端口：" + CarLifeProbe.describe(open))
-            if (open.size < CarLifeProbe.PORTS.size) {
-                record("车联 App 还没开始监听：请手动打开它并进到「车机互联 / 无线连接」界面，再点一次")
-                return@execute
-            }
-            CanvasNegotiation.probe(this, size) { line -> record(line) }
-            record("测试结束：若上面回包等于目标尺寸，说明启动参数被接受；否则只能在该 App 设置里手填")
-        }
-    }
-
-    /** 在同一个会话里把「尺寸 × DPI」组合试完，找 CarLife 真正接受的画布。 */
-    internal fun probeCanvasNegotiation() {
-        if (source != null) {
-            record("请先停止 CarLife 会话再探测（会占用 CarLife 的连接）")
-            return
-        }
-        record("开始协商画面源画布（需要车联 App 已在监听，约 30~60 秒）")
-        receiver.execute {
-            val dash = LearnedSizes.lookup(this)?.let { it.width to it.height }
-            runCatching { CanvasNegotiation.probe(this, dash) { line -> record(line) } }
-                .onFailure { record("画布协商失败：" + (it.message ?: it.javaClass.simpleName)) }
-            record("画布协商结束")
-        }
     }
 
     internal fun clearLogs() {
@@ -378,7 +346,6 @@ class ProjectionService : Service() {
             .ifBlank { "未检测到" })
     }
 
-    /** 切换 CarLife 引擎（需要先停止会话）。 */
     internal fun selectCarLifeEngine(value: String) {
         if (source != null || output != null) return
         if (value != "legacy" && value != "carone") return
@@ -411,29 +378,15 @@ class ProjectionService : Service() {
         if (source != null) return
         if (state.value.testPattern) stopOutput()
         keepRunning()
-        // 向 CarLife 申请「车机分辨率」：把它填进 Car+ → 智慧车载 → 自定义分辨率，
-        // CarLife 就会按这个比例重排 UI。没有学习值时用预设兜底。
-        val learned = LearnedSizes.lookup(this)
-        val requested = settings.getString("carlife_canvas", "AUTO") ?: "AUTO"
-        val canvasWidth: Int
-        val canvasHeight: Int
-        if (requested != "AUTO") {
-            val parts = requested.split('x')
-            canvasWidth = parts.getOrNull(0)?.toIntOrNull() ?: 848
-            canvasHeight = parts.getOrNull(1)?.toIntOrNull() ?: 480
-        } else {
-            // 初始画布用 CarLife 的默认分辨率 768×432（实机 Car+ / CarLife 未指定时就是它）；
-            // 连过仪表后 learned 会覆盖成车机尺寸。
-            canvasWidth = (learned?.width ?: CARLIFE_DEFAULT_WIDTH) and 1.inv()
-            canvasHeight = (learned?.height ?: CARLIFE_DEFAULT_HEIGHT) and 1.inv()
-        }
-        record("向画面源发送端申请画布 ${canvasWidth}×${canvasHeight}"
-            + if (learned == null) "（CarLife 默认；连过仪表后自动换成车机尺寸）"
-              else "（上次学习的车机尺寸）")
+        // 不在 App 里做「自适应/固定源分辨率」：统一向 CarLife 报它的默认画布，
+        // 分辨率由用户在 CarLife / Car+ 自己的设置里改；仪表侧仍按 PXC 协商结果输出。
+        val canvasWidth = CARLIFE_DEFAULT_WIDTH
+        val canvasHeight = CARLIFE_DEFAULT_HEIGHT
+        record("向画面源发送端申请画布 ${canvasWidth}×${canvasHeight}（CarLife 默认；分辨率请在 CarLife / Car+ 设置里改）")
         val session: CarLifeEngine = if (state.value.carLifeEngine == "carone") {
-            CarOneSession(canvasWidth, canvasHeight, canvasWidth, canvasHeight, state.value.fps)
+            CarOneSession(canvasWidth, canvasHeight, state.value.fps)
         } else {
-            CarLifeSession(canvasWidth, canvasHeight, canvasWidth, canvasHeight, state.value.fps)
+            CarLifeSession(canvasWidth, canvasHeight, state.value.fps)
         }
         source = session
         autoOutput = withInstrument
@@ -719,8 +672,6 @@ class ProjectionService : Service() {
     }
 
     private inner class CarLifeSession(
-        private val requestedWidth: Int,
-        private val requestedHeight: Int,
         canvasWidth: Int,
         canvasHeight: Int,
         fps: Int,
@@ -774,13 +725,6 @@ class ProjectionService : Service() {
             this.height = height
             dispatch { mutableState.update { it.copy(width = width, height = height) } }
             if (height > 0) settings.edit().putFloat("carlife_aspect", width.toFloat() / height).apply()
-            val accepted = width == requestedWidth && height == requestedHeight
-            val result = if (accepted) {
-                "已接受 " + width + "×" + height
-            } else {
-                width.toString() + "×" + height + "（请求 " + requestedWidth + "×" + requestedHeight + " 被忽略）"
-            }
-            dispatch { mutableState.update { it.copy(carLifeCanvasResult = result) } }
             val dash = LearnedSizes.lookup(this@ProjectionService)
             val mismatch = dash != null && (width != dash.width || height != dash.height)
             onState("画面源已协商 " + width + "×" + height + " · " + fps + " FPS，等待画面"
@@ -905,8 +849,6 @@ class ProjectionService : Service() {
      * 方便同一台手机对比两套实现。视频经 [AvcStream] 拼帧后复用同一套预览/仪表解码。
      */
     private inner class CarOneSession(
-        private val requestedWidth: Int,
-        private val requestedHeight: Int,
         private val requestedCanvasWidth: Int,
         private val requestedCanvasHeight: Int,
         private val fps: Int,

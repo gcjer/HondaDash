@@ -1398,6 +1398,14 @@ class MainActivity : ComponentActivity() {
         if (tab == 1) {
         Section("画面")
         Card {
+            Item(
+                "探测车机尺寸",
+                state.dashProbeResult.ifBlank { "不知道 CarLife 填多少时点一次" },
+                enabled = service != null && !state.carLifeRunning,
+            ) { service?.probeDashboardSize() }
+        }
+
+        Card {
             var expanded by remember { mutableStateOf(false) }
             Box {
                 Item("帧率", "${state.fps} FPS", enabled = idle) { expanded = true }
@@ -1409,62 +1417,6 @@ class MainActivity : ComponentActivity() {
                         })
                     }
                 }
-            }
-            Separator()
-            var carLifeMenu by remember { mutableStateOf(false) }
-            var carLifeEdit by remember { mutableStateOf<String?>(null) }
-            Box {
-                Item(
-                    "画面源分辨率",
-                    if (state.carlifeCanvas == "AUTO") "自动（车机分辨率）" else "手动 " + state.carlifeCanvas,
-                    enabled = !state.carLifeRunning,
-                ) { carLifeMenu = true }
-                DropdownMenu(carLifeMenu, { carLifeMenu = false }) {
-                    DropdownMenuItem(text = { Text("自动（请求车机分辨率）") }, onClick = {
-                        service?.selectCarLifeCanvas("AUTO")
-                        carLifeMenu = false
-                    })
-                    DropdownMenuItem(text = { Text("手动输入…") }, onClick = {
-                        carLifeEdit = if (state.carlifeCanvas == "AUTO") "${state.dashWidth}x${state.dashHeight}"
-                        else state.carlifeCanvas
-                        carLifeMenu = false
-                    })
-                }
-            }
-            carLifeEdit?.let { text ->
-                val parsed = parseCanvas(text)
-                AlertDialog(
-                    onDismissRequest = { carLifeEdit = null },
-                    title = { Text("手动指定画面源分辨率") },
-                    text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            OutlinedTextField(
-                                value = text,
-                                onValueChange = { carLifeEdit = it },
-                                singleLine = true,
-                                isError = text.isNotBlank() && parsed == null,
-                                label = { Text("宽x高，例如 480x638") },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Text(
-                                "只决定向画面源请求什么尺寸；仪表侧仍然按车机分辨率输出。" +
-                                    "与车机比例一致时画面才满屏无黑边。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    },
-                    confirmButton = {
-                        TextButton(
-                            enabled = parsed != null,
-                            onClick = {
-                                parsed?.let { service?.selectCarLifeCanvas("${it.first}x${it.second}") }
-                                carLifeEdit = null
-                            },
-                        ) { Text("保存") }
-                    },
-                    dismissButton = { TextButton(onClick = { carLifeEdit = null }) { Text("取消") } },
-                )
             }
             Separator()
             var scaleMenu by remember { mutableStateOf(false) }
@@ -1536,8 +1488,6 @@ class MainActivity : ComponentActivity() {
             Item("清除学习尺寸", state.learned.ifBlank { "暂无" }, enabled = service != null) { service?.clearLearned() }
             Separator()
             Item("车联诊断", if (probing) "探测中…" else ports, enabled = !probing) { onDiagnose() }
-            Separator()
-            Item("测试画面源分辨率", "探测车联支持的画布档位", enabled = service != null) { service?.testSourceResolution() }
         }
 
         }
@@ -1683,17 +1633,6 @@ class MainActivity : ComponentActivity() {
         val joined = lines.joinToString("\n")
         return if (joined.length <= SUMMARIZE_LIMIT) joined
         else joined.take(SUMMARIZE_LIMIT).trimEnd() + " …"
-    }
-
-    /** 解析「宽x高」：64–1920 的偶数，否则返回 null。 */
-    private fun parseCanvas(text: String): Pair<Int, Int>? {
-        val parts = text.trim().lowercase().replace("×", "x").split('x')
-        if (parts.size != 2) return null
-        val width = parts[0].trim().toIntOrNull() ?: return null
-        val height = parts[1].trim().toIntOrNull() ?: return null
-        if (width < 64 || height < 64 || width > 1920 || height > 1920) return null
-        if (width % 2 != 0 || height % 2 != 0) return null
-        return width to height
     }
 
     private fun open(url: String) {
