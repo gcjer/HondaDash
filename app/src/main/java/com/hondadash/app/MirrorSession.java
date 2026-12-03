@@ -65,15 +65,7 @@ public final class MirrorSession {
         this.profile = profile;
         this.listener = listener;
         this.source = source != null ? source : (canvas, paint, frame) -> {
-            // 测试图按实际画布等比缩放居中（协商尺寸可能与预设不同），竖屏仪表不拉伸
-            int canvasWidth = canvas.getWidth(), canvasHeight = canvas.getHeight();
             canvas.drawColor(android.graphics.Color.BLACK);
-            float scale = Math.min(canvasWidth / 848f, canvasHeight / 480f);
-            canvas.save();
-            canvas.translate((canvasWidth - 848f * scale) / 2f, (canvasHeight - 480f * scale) / 2f);
-            canvas.scale(scale, scale);
-            TestPattern.draw(canvas, paint, frame, profile.fps());
-            canvas.restore();
             return true;
         };
     }

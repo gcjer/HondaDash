@@ -200,7 +200,6 @@ class MainActivity : ComponentActivity() {
         var qr by remember { mutableStateOf<QrWifi.Wifi?>(null) }
         var qrError by remember { mutableStateOf<String?>(null) }
         var pendingWifi by remember { mutableStateOf<QrWifi.Wifi?>(null) }
-        var activityPicker by remember { mutableStateOf<List<SenderRouter.ActivityOption>?>(null) }
         var diagnosing by remember { mutableStateOf(false) }
         var guide by remember { mutableStateOf<VendorGuide?>(null) }
         var pendingStart by remember { mutableStateOf<Boolean?>(null) }
@@ -497,11 +496,6 @@ class MainActivity : ComponentActivity() {
                                 Page.SETTINGS -> Settings(
                                     state = state, idle = idle, accelerated = accelerated,
                                     onScan = { scan() },
-                                    onPickActivity = {
-                                        activityPicker = SenderRouter.activities(
-                                            this@MainActivity, CarLifeSource.primary(this@MainActivity),
-                                        )
-                                    },
                                     onDiagnose = { diagnoseCarLife() },
                                     onGuide = {
                                         guide = VendorGuides.forSender(CarLifeSource.primary(this@MainActivity))
@@ -738,48 +732,6 @@ class MainActivity : ComponentActivity() {
             )
         }
 
-        activityPicker?.let { options ->
-            AlertDialog(
-                onDismissRequest = { activityPicker = null },
-                title = { Text("选择车联页面") },
-                text = {
-                    Column(
-                        Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Text(
-                            "自动打开的页面不对时逐个试；找到能出车联界面的那个后，回来正常启动即可。" +
-                                "带 (private) 的没有导出，系统不允许外部打开。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        options.forEach { option ->
-                            TextButton(
-                                enabled = option.exported,
-                                onClick = {
-                                    val opened = Launch.component(
-                                        this@MainActivity, option.packageName, option.activity, null,
-                                    ) { service?.record(it) }
-                                    service?.record(
-                                        (if (opened) "[SENDER] 已打开 " else "[SENDER] 打不开 ") +
-                                            option.packageName + "/" + option.activity,
-                                    )
-                                    activityPicker = null
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text(
-                                    (if (option.exported) "" else "(private) ") +
-                                        option.activity.substringAfterLast('.'),
-                                )
-                            }
-                        }
-                        if (options.isEmpty()) Text("没有读到可见的 Activity")
-                    }
-                },
-                confirmButton = { TextButton(onClick = { activityPicker = null }) { Text("关闭") } },
-            )
-        }
     }
 
     // ------------------------------------------------------------------ 顶部与通用件
@@ -845,9 +797,10 @@ class MainActivity : ComponentActivity() {
     private fun Section(text: String) {
         Text(
             text,
-            Modifier.padding(start = 4.dp, top = 4.dp),
+            Modifier.padding(start = 4.dp, top = 10.dp, bottom = 2.dp),
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontWeight = FontWeight.SemiBold,
         )
     }
 
@@ -938,9 +891,9 @@ class MainActivity : ComponentActivity() {
         onShow: (String, String, String?) -> Unit,
     ) {
         Card {
-            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 androidx.compose.foundation.layout.Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(
                             CarLifeSource.primary(this@MainActivity)?.title ?: "选择车联来源",
                             style = MaterialTheme.typography.titleMedium,
@@ -968,7 +921,7 @@ class MainActivity : ComponentActivity() {
                 val videoRatio = state.width.toFloat() / state.height.coerceAtLeast(1)
                 Box(
                     Modifier.fillMaxWidth().aspectRatio(videoRatio)
-                        .clip(RoundedCornerShape(16.dp)).background(UiColor(0xFF0B0D12)),
+                        .clip(RoundedCornerShape(20.dp)).background(UiColor(0xFF0B0D12)),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (state.carLifeRunning) {
@@ -1067,27 +1020,24 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                     }
-                    OutlinedButton(
-                        onClick = onScan,
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
-                        shape = RoundedCornerShape(16.dp),
+                    androidx.compose.foundation.layout.Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text("扫码连接仪表 Wi-Fi")
-                    }
-                    TextButton(
-                        onClick = { openCarLife(this@MainActivity, service) },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("打开 " + (source?.title ?: "车联 App") + "（自动打开失败时用）")
-                    }
-                    TextButton(
-                        onClick = {
-                            openCarLife(this@MainActivity, service)
-                            service.startCarLife(withInstrument = false)
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("只在本机预览（不连仪表）")
+                        OutlinedButton(
+                            onClick = onScan,
+                            modifier = Modifier.weight(1f).height(48.dp),
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Text("扫码连 Wi-Fi")
+                        }
+                        OutlinedButton(
+                            onClick = { openCarLife(this@MainActivity, service) },
+                            modifier = Modifier.weight(1f).height(48.dp),
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Text("打开车联")
+                        }
                     }
                 } else if (!state.carLifeFirstFrame) {
                     TextButton(
@@ -1118,7 +1068,7 @@ class MainActivity : ComponentActivity() {
                     if (state.outputRunning) "进行中" else null,
                     enabled = state.carLifeRunning || state.outputRunning,
                 ) {
-                    if (state.outputRunning) service.pauseOutput() else service.startOutput(false)
+                    if (state.outputRunning) service.pauseOutput() else service.startOutput()
                 }
             }
         }
@@ -1132,7 +1082,6 @@ class MainActivity : ComponentActivity() {
         idle: Boolean,
         accelerated: Boolean,
         onScan: () -> Unit,
-        onPickActivity: () -> Unit,
         onDiagnose: () -> Unit,
         onGuide: () -> Unit,
         onDonate: () -> Unit,
@@ -1253,14 +1202,16 @@ class MainActivity : ComponentActivity() {
                 }
             }
             Separator()
-            Item("CarLife 源", "${state.width}×${state.height}")
-            Separator()
-            Item("仪表画布", "${state.dashWidth}×${state.dashHeight}")
-            Separator()
             Item(
                 "显示区域",
                 if (state.outputArea.isEmpty()) "默认（无留白）" else state.outputArea.encode(),
             ) { editingArea = true }
+            Text(
+                "源 ${state.width}×${state.height} · 仪表 ${state.dashWidth}×${state.dashHeight}",
+                Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
 
         Section("投屏")
@@ -1292,28 +1243,6 @@ class MainActivity : ComponentActivity() {
             Item("清除学习尺寸", state.learned.ifBlank { "暂无" }, enabled = service != null) {
                 service?.clearLearned()
             }
-            Separator()
-            Item("手机网络", NetworkStatus.summary(this@MainActivity)) {
-                val warning = NetworkStatus.carWifiWarning(this@MainActivity)
-                onShow(
-                    "手机网络",
-                    buildString {
-                        appendLine("当前：" + NetworkStatus.summary(this@MainActivity))
-                        appendLine()
-                        if (warning != null) {
-                            appendLine(warning)
-                            appendLine()
-                        }
-                        appendLine("车机热点只用来投屏，不要让它当手机上网的默认网络。")
-                        appendLine("如果手机没网：")
-                        appendLine("1. 打开系统「移动数据」；")
-                        appendLine("2. 系统 Wi-Fi 里点车机热点，关闭「自动连接」或「智能切换移动数据」；")
-                        appendLine("3. 扫码连接时本应用申请的是本地网络，不会接管其它 App 的上网；")
-                        append("4. 仍然不行时，先开移动数据，再连车机热点。")
-                    },
-                    null,
-                )
-            }
         }
 
         Section("更新")
@@ -1330,8 +1259,6 @@ class MainActivity : ComponentActivity() {
         Section("诊断")
         Card {
             Item("车联诊断", if (probing) "探测中…" else ports, enabled = !probing) { onDiagnose() }
-            Separator()
-            Item("选择车联页面…", "自动打开不对时逐个试") { onPickActivity() }
         }
 
         Section("关于")

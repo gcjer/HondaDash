@@ -41,7 +41,6 @@ internal data class ProjectionState(
     val dashWidth: Int = 768,
     val dashHeight: Int = 432,
     val outputRunning: Boolean = false,
-    val testPattern: Boolean = false,
     val fps: Int = 20,
     val learned: String = "",
     val scale: StreamProfile.Scale = StreamProfile.Scale.FIT,
@@ -150,7 +149,7 @@ class ProjectionService : Service() {
                         output = if (autoOutput) "等待连接仪表" else it.output,
                     )
                 }
-                if (autoOutput) startOutput(false)
+                if (autoOutput) startOutput()
             }
             .onFailure { failure ->
                 record(failure.message ?: "无法使用当前 Wi-Fi")
@@ -352,7 +351,7 @@ class ProjectionService : Service() {
         appendLine("CarLife 画布: " + current.width + "x" + current.height + " · 目标帧率 " + current.fps)
         appendLine("仪表路由: " + (active?.let { it.iface() + " " + it.local().hostAddress + " → " + it.remote().hostAddress } ?: "未连接")
             + " · " + current.connection)
-        appendLine("投屏: " + current.output + " · 运行=" + current.outputRunning + " · 测试图=" + current.testPattern)
+        appendLine("投屏: " + current.output + " · 运行=" + current.outputRunning)
         appendLine("CarLife 端口: " + CarLifeProbe.describe() + " · 监听者=" + CarLifeProbe.ownerLabel(this@ProjectionService))
         appendLine("CarLife 发送端候选: " + CarLifeAddresses.candidates(this@ProjectionService).joinToString("、"))
         appendLine(CarLinkEcosystem.report(this@ProjectionService).prependIndent(""))
@@ -367,12 +366,6 @@ class ProjectionService : Service() {
         mutableState.update { it.copy(carLifeEngine = value) }
         settings.edit().putString("carlife_engine", value).apply()
         record("CarLife 引擎：" + if (value == "carone") "CarOne（实验）" else "兼容（默认）")
-    }
-
-    internal fun selectFps(fps: Int) {
-        if (source != null || output != null || fps !in listOf(20, 25, 30)) return
-        mutableState.update { it.copy(fps = fps) }
-        settings.edit().putInt("fps", fps).apply()
     }
 
     // ------------------------------------------------------------ CarLife
@@ -391,7 +384,6 @@ class ProjectionService : Service() {
 
     internal fun startCarLife(withInstrument: Boolean = false) {
         if (source != null) return
-        if (state.value.testPattern) stopOutput()
         keepRunning()
         // 不在 App 里做「自适应/固定源分辨率」：统一向 CarLife 报它的默认画布，
         // 分辨率由用户在 CarLife / Car+ 自己的设置里改；仪表侧仍按 PXC 协商结果输出。
@@ -431,7 +423,7 @@ class ProjectionService : Service() {
 
     private fun prepareInstrument() {
         if (route != null) {
-            startOutput(false)
+            startOutput()
             return
         }
         mutableState.update { it.copy(output = if (state.value.connecting) "等待连接仪表" else "正在连接仪表热点") }
@@ -454,10 +446,8 @@ class ProjectionService : Service() {
         if (source !== session) return
         source = null
         autoOutput = false
-        if (!state.value.testPattern) {
-            stopOutput()
-            mutableState.update { it.copy(output = "投屏已停止") }
-        }
+        stopOutput()
+        mutableState.update { it.copy(output = "投屏已停止") }
         session.close()
         mutableState.update { it.copy(carLifeRunning = false, carLifeFirstFrame = false, source = message) }
         record(message)
@@ -466,14 +456,14 @@ class ProjectionService : Service() {
 
     // ------------------------------------------------------------ 投屏
 
-    internal fun startOutput(testPattern: Boolean) {
+    internal fun startOutput() {
         val target = route ?: return
-        if ((!testPattern && source == null) || output != null) return
+        if (source == null || output != null) return
         keepRunning()
         lateinit var session: InstrumentOutput
         var failed: String? = null
         session = InstrumentOutput(
-            this, target, profileFor(), if (testPattern) null else preview,
+            this, target, profileFor(), preview,
             displayArea = state.value.outputArea,
             onStatus = { status ->
                 main.post {
@@ -516,24 +506,18 @@ class ProjectionService : Service() {
         )
         output = session
         session.touchSink { action, x, y -> touch(action, x, y) }
-        if (!testPattern) {
-            source?.enableInstrument(true)
-            record("画面：" + state.value.width + "×" + state.value.height + "（CarLife）→ 仪表 "
-                + state.value.dashWidth + "×" + state.value.dashHeight
-                + " · " + when (state.value.scale) {
-                    StreamProfile.Scale.FIT -> "适应"
-                    StreamProfile.Scale.CROP -> "铺满居中"
-                    StreamProfile.Scale.CROP_RIGHT -> "铺满偏右"
-                    StreamProfile.Scale.CROP_LEFT -> "铺满偏左"
-                    else -> "其它"
-                })
-        }
+        source?.enableInstrument(true)
+        record("画面：" + state.value.width + "×" + state.value.height + "（CarLife）→ 仪表 "
+            + state.value.dashWidth + "×" + state.value.dashHeight
+            + " · " + when (state.value.scale) {
+                StreamProfile.Scale.FIT -> "适应"
+                StreamProfile.Scale.CROP -> "铺满居中"
+                StreamProfile.Scale.CROP_RIGHT -> "铺满偏右"
+                StreamProfile.Scale.CROP_LEFT -> "铺满偏左"
+                else -> "其它"
+            })
         mutableState.update {
-            it.copy(
-                outputRunning = true,
-                testPattern = testPattern,
-                output = if (testPattern) "正在发送动态测试图" else "等待 CarLife 画面",
-            )
+            it.copy(outputRunning = true, output = "等待 CarLife 画面")
         }
         sender.execute { session.run() }
     }
@@ -551,7 +535,7 @@ class ProjectionService : Service() {
         record("链路中断，${delay / 1000} 秒后自动重连（第 ${reconnectAttempts}/5 次）")
         main.postDelayed({
             reconnectScheduled = false
-            if (source != null && route != null && output == null) startOutput(false)
+            if (source != null && route != null && output == null) startOutput()
         }, delay)
     }
 
@@ -566,7 +550,7 @@ class ProjectionService : Service() {
         output = null
         session.stop()
         source?.enableInstrument(false)
-        mutableState.update { it.copy(outputRunning = false, testPattern = false, output = message) }
+        mutableState.update { it.copy(outputRunning = false, output = message) }
         releaseForegroundIfIdle()
     }
 

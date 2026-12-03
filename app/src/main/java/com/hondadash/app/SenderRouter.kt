@@ -123,29 +123,6 @@ internal object SenderRouter {
         return launched
     }
 
-    data class ActivityOption(val packageName: String, val activity: String, val exported: Boolean)
-
-    /** 当前来源的所有 Activity，供「手动选择车联页面」兜底（按 carlife/连接/驾驶等关键词排序）。 */
-    fun activities(context: Context, sender: Sender?): List<ActivityOption> {
-        val target = sender ?: primary(context) ?: return emptyList()
-        return target.packages
-            .distinct()
-            .flatMap { pkg ->
-                runCatching {
-                    context.packageManager
-                        .getPackageInfo(pkg, android.content.pm.PackageManager.GET_ACTIVITIES)
-                        .activities.orEmpty()
-                }.getOrDefault(emptyArray())
-                    .map { ActivityOption(pkg, it.name, it.exported) }
-            }
-            .distinctBy { it.packageName + "/" + it.activity }
-            .sortedWith(
-                compareByDescending<ActivityOption> { it.exported }
-                    .thenByDescending { Launch.score(it.activity) }
-                    .thenBy { it.activity },
-            )
-    }
-
     /** 只拉起，不改变用户手选的来源；供「打开车联 App」按钮使用。 */
     fun launchSelected(context: Context, log: (String) -> Unit): Boolean {
         val sender = primary(context) ?: return false
