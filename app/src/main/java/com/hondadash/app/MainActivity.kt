@@ -1127,6 +1127,7 @@ class MainActivity : ComponentActivity() {
         probing: Boolean,
         onShow: (String, String, String?) -> Unit,
     ) {
+        var editingArea by remember { mutableStateOf(false) }
         Section("连接")
         Card {
             var sourceMenu by remember { mutableStateOf(false) }
@@ -1238,6 +1239,11 @@ class MainActivity : ComponentActivity() {
             Item("CarLife 源", "${state.width}×${state.height}")
             Separator()
             Item("仪表画布", "${state.dashWidth}×${state.dashHeight}")
+            Separator()
+            Item(
+                "显示区域",
+                if (state.outputArea.isEmpty()) "默认（无留白）" else state.outputArea.encode(),
+            ) { editingArea = true }
         }
 
         Section("投屏")
@@ -1369,6 +1375,19 @@ class MainActivity : ComponentActivity() {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+
+        if (editingArea && service != null) {
+            OutputDisplayAreaDialog(
+                width = state.dashWidth,
+                height = state.dashHeight,
+                initial = state.outputArea,
+                dismiss = { editingArea = false },
+                apply = {
+                    service.saveDisplayArea(it)
+                    editingArea = false
+                },
+            )
+        }
     }
 
     // ------------------------------------------------------------------ 捐赠

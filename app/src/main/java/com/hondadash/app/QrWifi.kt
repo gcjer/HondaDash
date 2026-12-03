@@ -8,7 +8,8 @@ import java.net.URLDecoder
  * <p>支持三种常见写法：
  * <ol>
  *   <li>标准 Wi-Fi 码：`WIFI:T:WPA;S:MyNet;P:12345678;H:false;;`（`;` `,` `:` `\` 用 `\` 转义）；</li>
- *   <li>URL 查询串：`https://…?ssid=MyNet&pwd=12345678`（键名兼容 ssid/name、pwd/password/psk）；</li>
+ *   <li>URL 查询串：`https://…?ssid=MyNet&pwd=12345678`（键名兼容 ssid/name、pwd/password/psk）；
+ *       五羊本田/新大洲本田的卡比特（carbit）二维码就是这种形式，`sn/mac/bm` 是可选字段。</li>
  *   <li>`WIFI:` 的变体：`T:NOPASS` / `T:OPEN` / `T:NONE` 视为开放网络。</li>
  * </ol>
  *
@@ -77,8 +78,10 @@ internal object QrWifi {
         }
         fun first(vararg names: String): String =
             names.firstNotNullOfOrNull { fields[it] }?.trim().orEmpty()
+        // 本田二维码里 ssid 和 name 可能不同：SDH 的 name=SDH-827AC8，
+        // 实际热点是 DIRECT-go-SDH-827AC8；连网必须优先用 ssid。
         return build(
-            ssid = first("ssid", "name", "s"),
+            ssid = first("ssid", "s", "name"),
             password = first("pwd", "password", "psk", "pass", "p"),
             type = first("auth", "type", "t", "security").ifBlank { "WPA" },
         )
@@ -87,11 +90,11 @@ internal object QrWifi {
     private fun build(ssid: String, password: String, type: String): Wifi? {
         val name = ssid.trim()
         if (name.isEmpty() || name.toByteArray(Charsets.UTF_8).size > 32) return null
-        val normalized = when (type.trim().lowercase()) {
+        val normalized = when (type.trim().lowercase().replace('_', '-')) {
             "nopass", "none", "open", "" -> "open"
             "wep" -> "WEP"
-            "wpa", "wpa2", "wpa2-psk", "wpa/wpa2" -> "WPA"
-            "wpa3", "sae" -> "WPA3"
+            "wpa", "wpa2", "wpa-psk", "wpa2-psk", "wpa/wpa2" -> "WPA"
+            "wpa3", "wpa3-sae", "sae" -> "WPA3"
             else -> return null
         }
         if (normalized == "open") return Wifi(name, "", "open")

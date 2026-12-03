@@ -6,6 +6,9 @@ import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
+import android.media.MediaCodec
+import android.media.MediaFormat
+import java.nio.ByteBuffer
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
@@ -25,6 +28,12 @@ internal class CarLifeAudio(
     private val audioManager = appContext.getSystemService(AudioManager::class.java)
     private val media = ChannelPlayer(false)
     private val tts = ChannelPlayer(true)
+    private val mediaAac = AacDecoder()
+    private val ttsAac = AacDecoder()
+    private var mediaRate = 48_000
+    private var mediaChannels = 2
+    private var ttsRate = 16_000
+    private var ttsChannels = 1
     private var loggedInit = false
     private var loggedMediaPackets = 0
     private var loggedTtsPackets = 0
@@ -36,7 +45,7 @@ internal class CarLifeAudio(
     )
 
     fun onFrame(isTts: Boolean, messageId: Int, body: ByteArray) {
-        if (body.isEmpty()) return
+        if (body.isEmpty() && messageId !in STOP_IDS) return
         val packetCount = if (isTts) loggedTtsPackets else loggedMediaPackets
         if (packetCount < 6) {
             if (isTts) loggedTtsPackets++ else loggedMediaPackets++
@@ -55,8 +64,17 @@ internal class CarLifeAudio(
                     return
                 }
                 val ttsPacket = isTts || messageId == MSG_TTS_INIT
-                if (ttsPacket) tts.setFormat(parsed.first, parsed.second)
-                else media.setFormat(parsed.first, parsed.second)
+                if (ttsPacket) {
+                    ttsRate = parsed.first
+                    ttsChannels = parsed.second
+                    tts.setFormat(parsed.first, parsed.second)
+                    ttsAac.reset()
+                } else {
+                    mediaRate = parsed.first
+                    mediaChannels = parsed.second
+                    media.setFormat(parsed.first, parsed.second)
+                    mediaAac.reset()
+                }
                 if (!loggedInit) {
                     loggedInit = true
                     log("CarLife 音频：${if (ttsPacket) "导航" else "媒体"} "
@@ -68,12 +86,131 @@ internal class CarLifeAudio(
                 val ttsPacket = isTts || messageId == MSG_TTS_PCM
                 if (ttsPacket) tts.offer(body) else media.offer(body)
             }
+
+            MSG_MEDIA_AAC, MSG_TTS_AAC -> {
+                val ttsPacket = isTts || messageId == MSG_TTS_AAC
+                val decoder = if (ttsPacket) ttsAac else mediaAac
+                val rate = if (ttsPacket) ttsRate else mediaRate
+                val channels = if (ttsPacket) ttsChannels else mediaChannels
+                val pcm = decoder.decode(body, rate, channels)
+                if (pcm.isNotEmpty()) {
+                    val player = if (ttsPacket) tts else media
+                    pcm.forEach(player::offer)
+                }
+            }
+
+            MSG_MEDIA_STOP, MSG_TTS_STOP -> {
+                val ttsPacket = messageId == MSG_TTS_STOP
+                if (ttsPacket) tts.reset() else media.reset()
+            }
+
+            MSG_MEDIA_PAUSE -> media.pause()
         }
     }
 
     fun close() {
         media.close()
         tts.close()
+        mediaAac.reset()
+        ttsAac.reset()
+    }
+
+    /** AAC（ADTS）解码；只在 CarLife 音频线程使用。 */
+    private inner class AacDecoder {
+        private var codec: MediaCodec? = null
+        private var codecRate = 0
+        private var codecChannels = 0
+        private var reported = false
+
+        fun reset() {
+            runCatching { codec?.stop() }
+            runCatching { codec?.release() }
+            codec = null
+            codecRate = 0
+            codecChannels = 0
+            reported = false
+        }
+
+        fun decode(bytes: ByteArray, rate: Int, channels: Int): List<ByteArray> {
+            if (bytes.isEmpty() || rate !in RATES || channels !in 1..2) return emptyList()
+            val decoder = ensure(rate, channels) ?: return emptyList()
+            return runCatching { decodeFrames(decoder, bytes) }.getOrElse {
+                if (!reported) {
+                    reported = true
+                    log("CarLife AAC 解码失败：" + (it.message ?: it.javaClass.simpleName))
+                }
+                reset()
+                emptyList()
+            }
+        }
+
+        private fun ensure(rate: Int, channels: Int): MediaCodec? {
+            if (codec != null && codecRate == rate && codecChannels == channels) return codec
+            reset()
+            val index = RATES.indexOf(rate)
+            if (index < 0) return null
+            val config = byteArrayOf(
+                (16 or (index shr 1)).toByte(),
+                (((index and 1) shl 7) or (channels shl 3)).toByte(),
+            )
+            return runCatching {
+                val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, rate, channels)
+                format.setInteger(MediaFormat.KEY_IS_ADTS, 1)
+                format.setByteBuffer("csd-0", ByteBuffer.wrap(config))
+                MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_AAC).also {
+                    it.configure(format, null, null, 0)
+                    it.start()
+                    codec = it
+                    codecRate = rate
+                    codecChannels = channels
+                    log("CarLife AAC：${rate}Hz ${channels}ch")
+                }
+            }.getOrElse {
+                if (!reported) {
+                    reported = true
+                    log("CarLife AAC 打不开：" + (it.message ?: it.javaClass.simpleName))
+                }
+                null
+            }
+        }
+
+        private fun decodeFrames(decoder: MediaCodec, bytes: ByteArray): List<ByteArray> {
+            val input = decoder.dequeueInputBuffer(5_000)
+            if (input >= 0) {
+                val buffer = decoder.getInputBuffer(input) ?: return emptyList()
+                buffer.clear()
+                val size = minOf(bytes.size, buffer.remaining())
+                if (size > 0) buffer.put(bytes, 0, size)
+                decoder.queueInputBuffer(input, 0, size, System.nanoTime() / 1000, 0)
+            }
+            val info = MediaCodec.BufferInfo()
+            val result = ArrayList<ByteArray>(2)
+            while (true) {
+                val output = decoder.dequeueOutputBuffer(info, 0)
+                if (output == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    val format = decoder.outputFormat
+                    val outRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                    val outChannels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                    if (outRate != codecRate || outChannels != codecChannels) {
+                        log("CarLife AAC 输出格式：${outRate}Hz ${outChannels}ch")
+                    }
+                    continue
+                }
+                if (output < 0) break
+                try {
+                    decoder.getOutputBuffer(output)?.let { data ->
+                        if (info.size > 0) {
+                            data.position(info.offset)
+                            data.limit(info.offset + info.size)
+                            ByteArray(info.size).also { data.get(it) }.let { if (it.isNotEmpty()) result.add(it) }
+                        }
+                    }
+                } finally {
+                    decoder.releaseOutputBuffer(output, false)
+                }
+            }
+            return result
+        }
     }
 
     private inner class ChannelPlayer(private val ttsPacket: Boolean) {
@@ -100,6 +237,20 @@ internal class CarLifeAudio(
             queue.poll()
             if (dropped++ < 3) log("CarLife 音频队列满，丢弃旧包（不影响视频）")
             queue.offer(pcm)
+        }
+
+        fun pause() {
+            queue.clear()
+            runCatching { currentTrack?.track?.pause() }
+            releaseTrack(currentTrack)
+            currentTrack = null
+            formatDirty = true
+        }
+
+        fun reset() {
+            pause()
+            rate = 0
+            channels = 0
         }
 
         fun close() {
@@ -296,9 +447,17 @@ internal class CarLifeAudio(
         bytes.take(limit).joinToString("") { "%02x".format(it) }
 
     private companion object {
+        val STOP_IDS = setOf(0x30002, 0x30003, 0x40002)
+
         const val MSG_MEDIA_INIT = 0x30001
+        const val MSG_MEDIA_STOP = 0x30002
+        const val MSG_MEDIA_PAUSE = 0x30003
         const val MSG_MEDIA_PCM = 0x30006
+        const val MSG_MEDIA_AAC = 0x30007
         const val MSG_TTS_INIT = 0x40001
+        const val MSG_TTS_STOP = 0x40002
         const val MSG_TTS_PCM = 0x40003
+        const val MSG_TTS_AAC = 0x40004
+        val RATES = listOf(96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025, 8_000, 7_350)
     }
 }

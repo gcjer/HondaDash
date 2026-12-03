@@ -51,17 +51,23 @@ public record StreamProfile(int width, int height, int fps, int bitrate, int cap
 
     /** 输出画面在画布中的位置，与 Android 无关以便单测。 */
     public float[] rect(int sourceWidth, int sourceHeight) {
+        return rect(sourceWidth, sourceHeight, width, height);
+    }
+
+    /** 在指定可用画布（扣除仪表显示区域留白后）中的位置。 */
+    public float[] rect(int sourceWidth, int sourceHeight, int canvasWidth, int canvasHeight) {
         if (sourceWidth <= 0 || sourceHeight <= 0) throw new IllegalArgumentException("源尺寸无效");
-        if (scale == Scale.STRETCH) return new float[]{0, 0, width, height};
+        if (canvasWidth <= 0 || canvasHeight <= 0) throw new IllegalArgumentException("画布尺寸无效");
+        if (scale == Scale.STRETCH) return new float[]{0, 0, canvasWidth, canvasHeight};
         boolean fit = scale == Scale.FIT;
         float ratio = fit
-                ? Math.min((float) width / sourceWidth, (float) height / sourceHeight)
-                : Math.max((float) width / sourceWidth, (float) height / sourceHeight);
+                ? Math.min((float) canvasWidth / sourceWidth, (float) canvasHeight / sourceHeight)
+                : Math.max((float) canvasWidth / sourceWidth, (float) canvasHeight / sourceHeight);
         float rw = sourceWidth * ratio, rh = sourceHeight * ratio;
-        float x = (width - rw) / 2, y = (height - rh) / 2;
+        float x = (canvasWidth - rw) / 2, y = (canvasHeight - rh) / 2;
         // 保留左侧 = 画面左边缘贴住画布左边；保留右侧 = 画面右边缘贴住画布右边
-        if (scale == Scale.CROP_LEFT) x = 0f;                            // 右侧内容被裁掉
-        if (scale == Scale.CROP_RIGHT) x = width - rw;                   // 左侧内容被裁掉（保留地图）
+        if (scale == Scale.CROP_LEFT) x = 0f;
+        if (scale == Scale.CROP_RIGHT) x = canvasWidth - rw;
         return new float[]{x, y, x + rw, y + rh};
     }
 }

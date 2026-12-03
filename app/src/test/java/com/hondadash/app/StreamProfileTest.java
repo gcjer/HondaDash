@@ -30,6 +30,17 @@ public class StreamProfileTest {
         assertEquals(0f, rect[1], 0.01f);
     }
 
+
+    @Test public void usableCanvasRectRespectsMargins() {
+        float[] rect = StreamProfile.honda().rect(848, 480, 400, 300);
+        assertEquals(400f, rect[2] - rect[0], 0.01f);
+        assertTrue(rect[3] - rect[1] <= 300f);
+        assertTrue(rect[0] >= 0f);
+        assertTrue(rect[1] >= 0f);
+        assertTrue(rect[2] <= 400f);
+        assertTrue(rect[3] <= 300f);
+    }
+
     @Test public void cropRightKeepsTheRightSideOfTheSource() {
         // 18:9 画面塞进竖屏画布：铺满偏右 → 左边裁掉、右边贴住（保留导航地图那一侧）
         StreamProfile cropRight = new StreamProfile(480, 640, 30, 3_000_000, 0, 0, StreamProfile.Scale.CROP_RIGHT);

@@ -469,12 +469,13 @@ public final class CarLifeLink {
             case MEDIA:
             case TTS: {
                 byte[] audioBody = f.body;
-                if (encryptionOn && audioBody.length > 0) {
-                    audioBody = tryDecrypt(audioBody, "AUDIO " + f.channel);
+                // 与上游一致：只有 MEDIA 需要解密，且必须是 AES 块长度；TTS 保持明文。
+                if (encryptionOn && f.channel == Channel.MEDIA && audioBody.length > 0
+                        && audioBody.length % 16 == 0) {
+                    audioBody = tryDecrypt(audioBody, "MEDIA");
                 }
-                if (audioBody.length > 0) {
-                    callback.onAudio(f.channel == Channel.TTS, f.messageId, audioBody);
-                }
+                // 停止/暂停包可能是空 body，也必须交给音频层处理。
+                callback.onAudio(f.channel == Channel.TTS, f.messageId, audioBody);
                 break;
             }
             case VR:

@@ -49,6 +49,8 @@ internal data class ProjectionState(
     val dashIp: String = "",
     /** 最近一次「探测车机尺寸」的结果，例如 480×638。 */
     val dashProbeResult: String = "",
+    /** 仪表显示区域四边留白（像素）。 */
+    val outputArea: OutputDisplayArea = OutputDisplayArea(),
     /** CarLife 引擎：legacy = 现有 CarLifeLink；carone = 实验性 CarOne 七通道实现。 */
     val carLifeEngine: String = "legacy",
 
@@ -96,6 +98,7 @@ class ProjectionService : Service() {
                 dashHeight = remembered?.height ?: HondaProfile.profile.height(),
                 learned = learnedLabel(),
                 dashIp = settings.getString("dash_ip", "") ?: "",
+                outputArea = OutputDisplayArea.decode(settings.getString("output_area", null)),
                 carLifeEngine = settings.getString("carlife_engine", "legacy") ?: "legacy",
                 scale = when (settings.getString("scale", StreamProfile.Scale.FIT.name)) {
                     StreamProfile.Scale.CROP.name -> StreamProfile.Scale.CROP
@@ -255,6 +258,16 @@ class ProjectionService : Service() {
         return if (scale == base.scale()) base
         else StreamProfile(base.width(), base.height(), base.fps(), base.bitrate(), 0, 0, scale)
     }
+
+    internal fun saveDisplayArea(area: OutputDisplayArea) {
+        val current = state.value
+        val bounded = area.bounded(current.dashWidth, current.dashHeight)
+        settings.edit().putString("output_area", bounded.encode()).apply()
+        mutableState.update { it.copy(outputArea = bounded) }
+        record("显示区域：" + if (bounded.isEmpty()) "默认（无留白）" else bounded.encode())
+    }
+
+    internal fun displayArea(): OutputDisplayArea = state.value.outputArea
 
     internal fun selectScale(scale: StreamProfile.Scale) {
         if (state.value.outputRunning) return
@@ -461,6 +474,7 @@ class ProjectionService : Service() {
         var failed: String? = null
         session = InstrumentOutput(
             this, target, profileFor(), if (testPattern) null else preview,
+            displayArea = state.value.outputArea,
             onStatus = { status ->
                 main.post {
                     if (output === session) mutableState.update { it.copy(output = status) }
@@ -577,7 +591,22 @@ class ProjectionService : Service() {
         val width = session.canvasWidth
         val height = session.canvasHeight
         if (!session.hasPicture || width <= 0 || height <= 0) return false
-        return session.touch(action, (x * width).toInt(), (y * height).toInt())
+        val current = state.value
+        val area = current.outputArea.bounded(current.dashWidth, current.dashHeight)
+        val dashWidth = current.dashWidth.coerceAtLeast(area.left + area.right + 1)
+        val dashHeight = current.dashHeight.coerceAtLeast(area.top + area.bottom + 1)
+        val usableWidth = dashWidth - area.left - area.right
+        val usableHeight = dashHeight - area.top - area.bottom
+        val screenX = x * dashWidth
+        val screenY = y * dashHeight
+        if (screenX < area.left || screenX > dashWidth - area.right ||
+            screenY < area.top || screenY > dashHeight - area.bottom
+        ) {
+            return false
+        }
+        val nx = ((screenX - area.left) / usableWidth).coerceIn(0f, 1f)
+        val ny = ((screenY - area.top) / usableHeight).coerceIn(0f, 1f)
+        return session.touch(action, (nx * width).toInt(), (ny * height).toInt())
     }
 
     internal fun record(message: String) {
