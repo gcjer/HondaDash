@@ -22,8 +22,8 @@ android {
         applicationId = "com.hondadash.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 61
-        versionName = "0.8.2"
+        versionCode = 62
+        versionName = "0.8.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

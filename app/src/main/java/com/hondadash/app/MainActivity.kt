@@ -1276,6 +1276,17 @@ class MainActivity : ComponentActivity() {
                 android.widget.Toast.makeText(this@MainActivity, result, android.widget.Toast.LENGTH_LONG).show()
             }
             Separator()
+            Item("声音没声？", "车联 App 里关闭「互联通道传输音频」") {
+                onShow(
+                    "投屏没声音",
+                    "最快的办法：在智慧车载（Car+）/ CarWith / 车联 App 的设置里关闭「互联通道传输音频」，" +
+                        "把声音输出改成手机或蓝牙；需要车机出声时再打开。\n\n" +
+                        "HondaDash 只负责投视频；关闭后手机的音乐、导航会继续走手机扬声器或耳机。\n\n" +
+                        "如果已经关闭还是没声，再点「修复蓝牙音乐」复位音频通道。",
+                    null,
+                )
+            }
+            Separator()
             Item("手机网络", NetworkStatus.summary(this@MainActivity)) {
                 val warning = NetworkStatus.carWifiWarning(this@MainActivity)
                 onShow(

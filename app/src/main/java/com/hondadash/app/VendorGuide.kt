@@ -24,7 +24,7 @@ internal object VendorGuides {
                 "打开 CarWith，点「CarLife 连接」",
                 "看到 CarWith 桌面后返回 HondaDash，会自动探测端口",
             ),
-            "不要先打开百度 CarLife 主界面，否则会停在欢迎页；建议在 CarWith 里关闭「竖屏显示」。CarWith 1.0.18 等旧版本没有投屏入口，请直接用百度 CarLife+。投上后蓝牙音乐没声音，先在设置里点「修复蓝牙音乐」，仍不行就把 CarWith 的声音输出改成手机/蓝牙。",
+            "不要先打开百度 CarLife 主界面，否则会停在欢迎页；建议在 CarWith 里关闭「竖屏显示」。CarWith 1.0.18 等旧版本没有投屏入口，请直接用百度 CarLife+。投上后手机/耳机没声音：先把 CarWith 的声音输出改成手机/蓝牙，或关掉「互联通道传输音频」；仍不行再点设置里的「修复蓝牙音乐」。",
             openSettings = true,
         )
         HonorSender.id -> VendorGuide(
@@ -54,7 +54,7 @@ internal object VendorGuides {
                 "连接车辆 → 选「无线连接」",
                 "在智慧车载（Car+）的自定义分辨率里填「探测车机尺寸」读到的值",
             ),
-            "如果提示重复会话，先在智慧车载（Car+）里「断开」再点一次连接。",
+            "如果提示重复会话，先在智慧车载（Car+）里「断开」再点一次连接。投上后手机/耳机没声音：在智慧车载（Car+）设置里关掉「互联通道传输音频」，让声音走手机或蓝牙；需要车机出声时再打开。",
             openSettings = true,
         )
         CarLifeSender.id -> VendorGuide(
@@ -73,7 +73,7 @@ internal object VendorGuides {
                 "进入「无线连接」或「车机互联」",
                 "保持在该页面，HondaDash 会自动探测 7 个端口",
             ),
-            "不知道分辨率填多少时，先在设置 → 画面点「探测车机尺寸」。",
+            "不知道分辨率填多少时，先在设置 → 画面点「探测车机尺寸」。手机/耳机没声音：在车联 App 设置里关掉「互联通道传输音频」，把声音输出改成手机/蓝牙。",
         )
     }
 }
