@@ -8,6 +8,7 @@ import android.content.ServiceConnection
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -104,6 +105,8 @@ class MainActivity : ComponentActivity() {
     private var projection by mutableStateOf<ProjectionService?>(null)
     private var bound = false
     private var resumed by mutableStateOf(false)
+    /** 最近一次拉起车联 App 的时间（用于「启动后一直没画面」的提示/重连）。 */
+    private var lastSourceLaunchAt = 0L
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
             projection = (binder as ProjectionService.LocalBinder).service
@@ -124,6 +127,18 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         resumed = true
+        val service = projection ?: return
+        val state = service.state.value
+        if (state.carLifeRunning && !state.carLifeFirstFrame &&
+            SystemClock.elapsedRealtime() - lastSourceLaunchAt < 20_000
+        ) {
+            lifecycleScope.launch {
+                val open = withContext(Dispatchers.IO) { CarLifeProbe.open() }
+                if (open.size < CarLifeProbe.PORTS.size) {
+                    service.record("[SENDER] 车联未监听（" + open.size + "/7）；可在首页点「重新连接 CarLife」")
+                }
+            }
+        }
     }
 
     override fun onPause() {
@@ -935,6 +950,16 @@ class MainActivity : ComponentActivity() {
                     ) {
                         Text("打开 " + (source?.title ?: "车联 App") + "（自动打开失败时用）")
                     }
+                } else if (!state.carLifeFirstFrame) {
+                    TextButton(
+                        onClick = {
+                            openCarLife(this@MainActivity, service)
+                            service.reconnectCarLife()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("重新连接 CarLife（一直没画面时用）")
+                    }
                 }
             }
         }
@@ -1134,6 +1159,84 @@ class MainActivity : ComponentActivity() {
         onProbePorts: () -> Unit,
         onShow: (String, String, String?) -> Unit,
     ) {
+        Section("车联")
+        Card {
+            var sourceMenu by remember { mutableStateOf(false) }
+            var sourceLabel by remember { mutableStateOf(CarLifeSource.describe(this@MainActivity)) }
+            Box {
+                Item("车联来源", sourceLabel, enabled = idle) { sourceMenu = true }
+                DropdownMenu(sourceMenu, { sourceMenu = false }) {
+                    DropdownMenuItem(text = { Text("自动（按手机品牌）") }, onClick = {
+                        CarLifeSource.remember(this@MainActivity, null)
+                        sourceLabel = CarLifeSource.describe(this@MainActivity)
+                        sourceMenu = false
+                    })
+                    CarLifeSource.installed(this@MainActivity).forEach { sender ->
+                        DropdownMenuItem(text = { Text(sender.title) }, onClick = {
+                            CarLifeSource.remember(this@MainActivity, sender)
+                            sourceLabel = CarLifeSource.describe(this@MainActivity)
+                            sourceMenu = false
+                        })
+                    }
+                    if (!CarLifeSource.installedAny(this@MainActivity)) {
+                        DropdownMenuItem(text = { Text("未安装任何车联 App") }, enabled = false, onClick = {})
+                    }
+                }
+            }
+            Separator()
+            Item(
+                "扫码连仪表 Wi-Fi",
+                CarLifeSource.primary(this@MainActivity)?.hint ?: "对准仪表屏幕上的二维码",
+                enabled = idle,
+            ) { onScan() }
+        }
+
+        Section("仪表")
+        Card {
+            var ipEdit by remember { mutableStateOf<String?>(null) }
+            Item("仪表 IP", if (state.dashIp.isBlank()) "自动（网关）" else state.dashIp) {
+                ipEdit = if (state.dashIp.isBlank()) "" else state.dashIp
+            }
+            ipEdit?.let { text ->
+                val valid = text.isBlank() || text.trim().matches(Regex("(?:\\d{1,3}\\.){3}\\d{1,3}"))
+                AlertDialog(
+                    onDismissRequest = { ipEdit = null },
+                    title = { Text("仪表 IP") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedTextField(
+                                value = text,
+                                onValueChange = { ipEdit = it },
+                                singleLine = true,
+                                isError = !valid,
+                                label = { Text("例如 192.168.6.1，留空为自动") },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Text(
+                                "自动 = 当前 Wi-Fi 的网关。若仪表不在网关地址（探测 10930 一直 ECONNREFUSED），" +
+                                    "就在这里手填仪表 IP。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(enabled = valid, onClick = {
+                            service?.selectDashIp(text.trim())
+                            ipEdit = null
+                        }) { Text("保存") }
+                    },
+                    dismissButton = { TextButton(onClick = { ipEdit = null }) { Text("取消") } },
+                )
+            }
+            Separator()
+            var savedSsid by remember(state.connection) { mutableStateOf(settingsSsid()) }
+            Item("上次扫码热点", savedSsid.ifBlank { "无" }, enabled = savedSsid.isNotBlank()) {
+                getSharedPreferences("projection", MODE_PRIVATE).edit().remove("dash_ssid").apply()
+                savedSsid = ""
+            }
+        }
+
         Section("画面")
         Card {
             var expanded by remember { mutableStateOf(false) }
@@ -1233,106 +1336,6 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        Section("仪表")
-        Card {
-            var ipEdit by remember { mutableStateOf<String?>(null) }
-            Item("仪表 IP", if (state.dashIp.isBlank()) "自动（网关）" else state.dashIp) {
-                ipEdit = if (state.dashIp.isBlank()) "" else state.dashIp
-            }
-            ipEdit?.let { text ->
-                val valid = text.isBlank() || text.trim().matches(Regex("(?:\\d{1,3}\\.){3}\\d{1,3}"))
-                AlertDialog(
-                    onDismissRequest = { ipEdit = null },
-                    title = { Text("仪表 IP") },
-                    text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            OutlinedTextField(
-                                value = text,
-                                onValueChange = { ipEdit = it },
-                                singleLine = true,
-                                isError = !valid,
-                                label = { Text("例如 192.168.6.1，留空为自动") },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Text(
-                                "自动 = 当前 Wi-Fi 的网关。若仪表不在网关地址（探测 10930 一直 ECONNREFUSED），" +
-                                    "就在这里手填仪表 IP。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    },
-                    confirmButton = {
-                        TextButton(enabled = valid, onClick = {
-                            service?.selectDashIp(text.trim())
-                            ipEdit = null
-                        }) { Text("保存") }
-                    },
-                    dismissButton = { TextButton(onClick = { ipEdit = null }) { Text("取消") } },
-                )
-            }
-        }
-
-        Section("车联")
-        Card {
-            var sourceMenu by remember { mutableStateOf(false) }
-            var sourceLabel by remember { mutableStateOf(CarLifeSource.describe(this@MainActivity)) }
-            Box {
-                Item("车联来源", sourceLabel, enabled = idle) { sourceMenu = true }
-                DropdownMenu(sourceMenu, { sourceMenu = false }) {
-                    DropdownMenuItem(text = { Text("自动（按手机品牌）") }, onClick = {
-                        CarLifeSource.remember(this@MainActivity, null)
-                        sourceLabel = CarLifeSource.describe(this@MainActivity)
-                        sourceMenu = false
-                    })
-                    CarLifeSource.installed(this@MainActivity).forEach { sender ->
-                        DropdownMenuItem(text = { Text(sender.title) }, onClick = {
-                            CarLifeSource.remember(this@MainActivity, sender)
-                            sourceLabel = CarLifeSource.describe(this@MainActivity)
-                            sourceMenu = false
-                        })
-                    }
-                    if (!CarLifeSource.installedAny(this@MainActivity)) {
-                        DropdownMenuItem(text = { Text("未安装任何车联 App") }, enabled = false, onClick = {})
-                    }
-                }
-            }
-            Separator()
-            Item(
-                "扫码连仪表 Wi-Fi",
-                CarLifeSource.primary(this@MainActivity)?.hint ?: "对准仪表屏幕上的二维码",
-                enabled = idle,
-            ) { onScan() }
-            Separator()
-            var engineMenu by remember { mutableStateOf(false) }
-            Box {
-                Item(
-                    "CarLife 引擎",
-                    if (state.carLifeEngine == "carone") "CarOne（实验）" else "兼容（默认）",
-                    enabled = idle,
-                ) { engineMenu = true }
-                DropdownMenu(engineMenu, { engineMenu = false }) {
-                    DropdownMenuItem(text = { Text("兼容（默认）") }, onClick = {
-                        service?.selectCarLifeEngine("legacy")
-                        engineMenu = false
-                    })
-                    DropdownMenuItem(text = { Text("CarOne（实验）") }, onClick = {
-                        service?.selectCarLifeEngine("carone")
-                        engineMenu = false
-                    })
-                }
-            }
-            Separator()
-            Item("选择车联页面…", "自动打开不对时逐个试") { onPickActivity() }
-            Item("诊断车联", "看端口 7/7 与监听者") { onDiagnose() }
-            Separator()
-            var savedSsid by remember(state.connection) { mutableStateOf(settingsSsid()) }
-            Item("上次扫码热点", savedSsid.ifBlank { "无" }, enabled = savedSsid.isNotBlank()) {
-                getSharedPreferences("projection", MODE_PRIVATE).edit().remove("dash_ssid").apply()
-                savedSsid = ""
-            }
-        }
-
         Section("稳定性")
         Card {
             Item(
@@ -1376,6 +1379,31 @@ class MainActivity : ComponentActivity() {
             Item("车联生态", CarLinkEcosystem.usable(this@MainActivity).joinToString("、") { it.title }.ifBlank { "未检测到" }) {
                 onShow("车联生态", CarLinkEcosystem.report(this@MainActivity), null)
             }
+        }
+
+        Section("实验")
+        Card {
+            var engineMenu by remember { mutableStateOf(false) }
+            Box {
+                Item(
+                    "CarLife 引擎",
+                    if (state.carLifeEngine == "carone") "CarOne（实验）" else "兼容（默认）",
+                    enabled = idle,
+                ) { engineMenu = true }
+                DropdownMenu(engineMenu, { engineMenu = false }) {
+                    DropdownMenuItem(text = { Text("兼容（默认）") }, onClick = {
+                        service?.selectCarLifeEngine("legacy")
+                        engineMenu = false
+                    })
+                    DropdownMenuItem(text = { Text("CarOne（实验）") }, onClick = {
+                        service?.selectCarLifeEngine("carone")
+                        engineMenu = false
+                    })
+                }
+            }
+            Separator()
+            Item("选择车联页面…", "自动打开不对时逐个试") { onPickActivity() }
+            Item("诊断车联", "看端口 7/7 与监听者") { onDiagnose() }
         }
 
         Section("更新")
@@ -1552,11 +1580,17 @@ class MainActivity : ComponentActivity() {
             }
         } else {
             service.record("[SENDER] 已请求打开：" + (chosen?.title ?: "车联"))
+            lastSourceLaunchAt = SystemClock.elapsedRealtime()
             val sender = chosen
             lifecycleScope.launch {
                 delay(2_500)
                 val open = withContext(Dispatchers.IO) { CarLifeProbe.open() }
-                if (open.isNotEmpty() || isFinishing) return@launch
+                if (isFinishing) return@launch
+                if (open.isNotEmpty()) {
+                    // 车联已经开始监听：像参考实现一样自动回到本应用（车联界面留在后台）。
+                    if (!resumed) returnToApp(service)
+                    return@launch
+                }
                 val version = sender?.packages?.firstNotNullOfOrNull { pkg ->
                     runCatching { packageManager.getPackageInfo(pkg, 0).versionName }.getOrNull()
                 }
@@ -1575,6 +1609,20 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
+        }
+    }
+
+    /** 把 HondaDash 拉回前台。后台启动 Activity 可能被系统拦截，失败时还有常驻通知可点。 */
+    private fun returnToApp(service: ProjectionService) {
+        service.record("[SENDER] 车联已在监听，返回 HondaDash")
+        runCatching {
+            startActivity(
+                Intent(this@MainActivity, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            )
+        }
+        runCatching {
+            getSystemService(android.app.ActivityManager::class.java)?.moveTaskToFront(taskId, 0)
         }
     }
 

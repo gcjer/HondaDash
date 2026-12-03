@@ -32,6 +32,8 @@ internal data class ProjectionState(
     val connected: Boolean = false,
     val connecting: Boolean = false,
     val carLifeRunning: Boolean = false,
+    /** 是否已经收到第一帧（用于「启动后一直没画面」时显示重连/提示）。 */
+    val carLifeFirstFrame: Boolean = false,
     /** CarLife 画面（协商结果）。 */
     val width: Int = 480,
     val height: Int = 624,
@@ -432,7 +434,9 @@ class ProjectionService : Service() {
         source = session
         autoOutput = withInstrument
         session.attach(previewSurface)
-        mutableState.update { it.copy(carLifeRunning = true, source = "在车联 App 里进入「无线连接」…") }
+        mutableState.update {
+            it.copy(carLifeRunning = true, carLifeFirstFrame = false, source = "在车联 App 里进入「无线连接」…")
+        }
         receiver.execute {
             // 车联 App 由前台页面拉起（Android 10+ 后台启动 Activity 会被拦）。
             // 这里不再自己轮询：CarLifeLink.connect 会重试 7 个端口，给用户留足手动打开车联的时间。
@@ -463,6 +467,13 @@ class ProjectionService : Service() {
         if (!state.value.connecting) connectWifi()
     }
 
+    /** 启动后一直没画面时，重建 CarLife 会话（由界面在重新拉起车联后调用）。 */
+    internal fun reconnectCarLife() {
+        val current = source ?: return
+        finishSource(current, "正在重新连接 CarLife…")
+        startCarLife(withInstrument = state.value.connected)
+    }
+
     internal fun stopCarLife() {
         source?.let { finishSource(it, "CarLife 已停止") }
     }
@@ -476,7 +487,7 @@ class ProjectionService : Service() {
             mutableState.update { it.copy(output = "投屏已停止") }
         }
         session.close()
-        mutableState.update { it.copy(carLifeRunning = false, source = message) }
+        mutableState.update { it.copy(carLifeRunning = false, carLifeFirstFrame = false, source = message) }
         record(message)
         releaseForegroundIfIdle()
     }
@@ -782,7 +793,10 @@ class ProjectionService : Service() {
                 pps = Avc.parameterSet(bytes, 8) ?: pps
                 if (key && sps != null && pps != null && !hasPicture) {
                     hasPicture = true
-                    dispatch { record("CarLife 已接收首个完整关键帧") }
+                    dispatch {
+                        mutableState.update { it.copy(carLifeFirstFrame = true) }
+                        record("CarLife 已接收首个完整关键帧")
+                    }
                 }
                 surfaceDecoder.feed(bytes, key, sps, pps, lastPts, width, height)
                 feedInstrument(bytes, key)
@@ -976,7 +990,10 @@ class ProjectionService : Service() {
                 pps = Avc.parameterSet(bytes, 8) ?: pps
                 if (key && sps != null && pps != null && !hasPicture) {
                     hasPicture = true
-                    dispatch { record("CarOne 已接收首个完整关键帧") }
+                    dispatch {
+                        mutableState.update { it.copy(carLifeFirstFrame = true) }
+                        record("CarOne 已接收首个完整关键帧")
+                    }
                 }
                 surfaceDecoder.feed(bytes, key, sps, pps, lastPts, width, height)
                 feedInstrument(bytes, key)
