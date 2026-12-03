@@ -421,11 +421,14 @@ class ProjectionService : Service() {
             canvasWidth = parts.getOrNull(0)?.toIntOrNull() ?: 848
             canvasHeight = parts.getOrNull(1)?.toIntOrNull() ?: 480
         } else {
-            canvasWidth = (learned?.width ?: HondaProfile.profile.width()) and 1.inv()
-            canvasHeight = (learned?.height ?: HondaProfile.profile.height()) and 1.inv()
+            // 初始画布用 CarLife 的默认分辨率 768×432（实机 Car+ / CarLife 未指定时就是它）；
+            // 连过仪表后 learned 会覆盖成车机尺寸。
+            canvasWidth = (learned?.width ?: CARLIFE_DEFAULT_WIDTH) and 1.inv()
+            canvasHeight = (learned?.height ?: CARLIFE_DEFAULT_HEIGHT) and 1.inv()
         }
         record("向画面源发送端申请画布 ${canvasWidth}×${canvasHeight}"
-            + "（OPPO Car+ 可在「智慧车载 → 自定义分辨率」填同一个数；CarWith/荣耀/vivo/CarLife 多为预设或跟随手机）")
+            + if (learned == null) "（CarLife 默认；连过仪表后自动换成车机尺寸）"
+              else "（上次学习的车机尺寸）")
         val session: CarLifeEngine = if (state.value.carLifeEngine == "carone") {
             CarOneSession(canvasWidth, canvasHeight, canvasWidth, canvasHeight, state.value.fps)
         } else {
@@ -1105,6 +1108,9 @@ class ProjectionService : Service() {
     }
 
     companion object {
+        /** CarLife 未协商出尺寸时的默认画布（实机 Car+ / CarLife 的默认值）。 */
+        const val CARLIFE_DEFAULT_WIDTH = 768
+        const val CARLIFE_DEFAULT_HEIGHT = 432
         private const val CHANNEL = "projection"
         private const val STOP = "com.hondadash.app.STOP_PROJECTION"
     }
