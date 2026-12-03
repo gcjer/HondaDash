@@ -233,7 +233,11 @@ class MainActivity : ComponentActivity() {
                             },
                         )
                         appendLine()
-                        append("当前来源：" + (sender?.title ?: "未检测到") + "。HiCar / 纯 ICCOA 不在此列，无法使用。")
+                        appendLine("候选地址：" + CarLifeAddresses.candidates(this@MainActivity).joinToString("、"))
+                        appendLine()
+                        appendLine("当前来源：" + (sender?.title ?: "未检测到") + "。HiCar / 纯 ICCOA 不在此列，无法使用。")
+                        appendLine()
+                        append(CarLinkEcosystem.report(this@MainActivity))
                     },
                     if (projection != null) {
                         { projection?.let { openCarLife(this@MainActivity, it) } }
@@ -451,7 +455,6 @@ class MainActivity : ComponentActivity() {
                                     service = service, onLogs = { page = Page.LOGS }, onAbout = { page = Page.ABOUT },
                                     onCheck = { check(true) }, checking = checking,
                                     ports = ports, probing = probing,
-                                    onProbePorts = { probePorts() },
                                     onShow = { title, message, url -> detail = Detail(title, message, url = url) },
                                 )
                                 Page.LOGS -> Logs(state, service)
@@ -589,7 +592,11 @@ class MainActivity : ComponentActivity() {
             AlertDialog(
                 onDismissRequest = { launchHint = null },
                 title = { Text(hint.title) },
-                text = { Text(hint.message) },
+                text = {
+                    Column(
+                        Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                    ) { Text(hint.message) }
+                },
                 confirmButton = {
                     val action = hint.action
                     if (action != null) {
@@ -1287,7 +1294,6 @@ class MainActivity : ComponentActivity() {
         checking: Boolean,
         ports: String,
         probing: Boolean,
-        onProbePorts: () -> Unit,
         onShow: (String, String, String?) -> Unit,
     ) {
         var tab by rememberSaveable { mutableStateOf(0) }
@@ -1525,13 +1531,9 @@ class MainActivity : ComponentActivity() {
             Separator()
             Item("清除学习尺寸", state.learned.ifBlank { "暂无" }, enabled = service != null) { service?.clearLearned() }
             Separator()
-            Item("CarLife 端口", if (probing) "探测中…" else ports, enabled = !probing) { onProbePorts() }
+            Item("车联诊断", if (probing) "探测中…" else ports, enabled = !probing) { onDiagnose() }
             Separator()
-            Item("测试画面源分辨率", "无需车机，点一次即可", enabled = service != null) { service?.testSourceResolution() }
-            Separator()
-            Item("车联生态", CarLinkEcosystem.usable(this@MainActivity).joinToString("、") { it.title }.ifBlank { "未检测到" }) {
-                onShow("车联生态", CarLinkEcosystem.report(this@MainActivity), null)
-            }
+            Item("测试画面源分辨率", "探测车联支持的画布档位", enabled = service != null) { service?.testSourceResolution() }
         }
 
         }
@@ -1558,7 +1560,6 @@ class MainActivity : ComponentActivity() {
             }
             Separator()
             Item("选择车联页面…", "自动打开不对时逐个试") { onPickActivity() }
-            Item("诊断车联", "看端口 7/7 与监听者") { onDiagnose() }
         }
 
         }
