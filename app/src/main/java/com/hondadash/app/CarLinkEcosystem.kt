@@ -30,7 +30,7 @@ internal object CarLinkEcosystem {
 
     private val KNOWN = listOf(
         Entry("com.oplus.ocar", "OPPO Car+（系统自带）", Kind.CARLIFE, true,
-            "可用。系统自带车联，内部调用 CarLife 内核；分辨率在「智慧车载 → 自定义分辨率」里设成车机尺寸"),
+            "可用。系统自带车联，内部调用 CarLife 内核；分辨率在「Car+ → 自定义分辨率」里设成车机尺寸"),
         Entry("com.coloros.ocar", "OPPO Car+（ColorOS）", Kind.CARLIFE, true,
             "可用。与 com.oplus.ocar 同源，入口相同"),
         Entry("com.oppo.ocar", "OPPO Car+（旧包名）", Kind.CARLIFE, true,

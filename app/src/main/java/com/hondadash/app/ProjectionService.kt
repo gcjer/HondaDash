@@ -34,9 +34,9 @@ internal data class ProjectionState(
     val carLifeRunning: Boolean = false,
     /** 是否已经收到第一帧（用于「启动后一直没画面」时显示重连/提示）。 */
     val carLifeFirstFrame: Boolean = false,
-    /** CarLife 画面（协商结果）。 */
-    val width: Int = 480,
-    val height: Int = 624,
+    /** CarLife 画面（协商结果）。初始按 CarLife 默认 768×432，避免首页预览先大后小。 */
+    val width: Int = 768,
+    val height: Int = 432,
     /** 仪表画布（回包尺寸，默认 480×624，出画后按学习结果更新）。 */
     val dashWidth: Int = 480,
     val dashHeight: Int = 624,
@@ -88,9 +88,9 @@ class ProjectionService : Service() {
         mutableState.update {
             it.copy(
                 fps = settings.getInt("fps", 20).takeIf { fps -> fps in listOf(20, 25, 30) } ?: 20,
-                // 预览框和向 CarLife 申请的画布都用仪表的纵横比（本田常见 3:4 竖屏）
-                width = HondaProfile.profile.width(),
-                height = HondaProfile.profile.height(),
+                // 预览框按 CarLife 默认 16:9；仪表画布仍用本田默认 3:4
+                width = CARLIFE_DEFAULT_WIDTH,
+                height = CARLIFE_DEFAULT_HEIGHT,
                 dashWidth = HondaProfile.profile.width(),
                 dashHeight = HondaProfile.profile.height(),
                 learned = learnedLabel(),
@@ -175,10 +175,10 @@ class ProjectionService : Service() {
     }
 
     /**
-     * 扫码连仪表热点：连上后立刻起流。
+     * 扫码连仪表热点：只负责把手机连上这个 Wi-Fi。
      *
-     * <p>顺序是「先连网 → 再起 CarLife → 再投屏」：CarLife 引擎在 `127.0.0.1` 上，与 Wi-Fi 无关；
-     * 先拿到 [Route]，[prepareInstrument] 才能直接开投，不会回到「当前 Wi-Fi 当仪表」的猜测。
+     * <p>不自动启动 CarLife、不自动投屏；用户回首页点「启动」时，
+     * 才按这条 [Route] 去连仪表。
      */
     internal fun connectScanned(wifi: QrWifi.Wifi) {
         record("[QR] 扫码：" + wifi.ssid + "（" + wifi.authLabel + "）")
@@ -196,13 +196,14 @@ class ProjectionService : Service() {
                             route = next
                             settings.edit().putString("dash_ssid", wifi.ssid).apply()
                             mutableState.update {
-                                it.copy(connecting = false, connected = true, connection = "已连接 " + wifi.ssid)
+                                it.copy(
+                                    connecting = false,
+                                    connected = true,
+                                    connection = "已连接 " + wifi.ssid + "（回首页点「启动」）",
+                                )
                             }
-                            record("[QR] 仪表路由：" + next)
+                            record("[QR] 仪表路由：" + next + "；只连 Wi-Fi，投屏等用户点启动")
                             reconnectAttempts = 0
-                            if (output != null) stopOutput()
-                            if (source == null) startCarLife(withInstrument = true)
-                            else startOutput(false)
                         }
                         .onFailure { failure ->
                             mutableState.update {
@@ -728,7 +729,7 @@ class ProjectionService : Service() {
             val dash = LearnedSizes.lookup(this@ProjectionService)
             val mismatch = dash != null && (width != dash.width || height != dash.height)
             onState("画面源已协商 " + width + "×" + height + " · " + fps + " FPS，等待画面"
-                + if (mismatch) "（与车机 " + dash.width + "×" + dash.height + " 不一致：去 Car+ → 智慧车载 → 自定义分辨率 填 "
+                + if (mismatch) "（与车机 " + dash.width + "×" + dash.height + " 不一致：去 Car+ → 自定义分辨率 填 "
                     + dash.width + "×" + dash.height + "，即可满屏无黑边）" else "")
         }
 

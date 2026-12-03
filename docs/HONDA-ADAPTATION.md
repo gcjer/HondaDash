@@ -40,7 +40,7 @@
 - Car+ 通过 AIDL 把「镜像 Surface + 宽高 + DPI」交给 CarLife 组件（`com.baidu.carlife.oppo`），
   **画布在 Car+ 那一步就定了**；我们作为 HU 发的 `VIDEO_INIT` 只是"请求"，MD 会以 Car+ 给的为准
   （实测：请求 480×640 → 回 768×432）。
-- **解决办法：Car+ → 智慧车载 → 自定义分辨率**，填成仪表上报的分辨率（例如 `480×638`）。
+- **解决办法：Car+ → 自定义分辨率**，填成仪表上报的分辨率（例如 `480×638`）。
   CarLife 随之按这个比例重排 UI，黑边/变形同时消失。
 - 注：`com.baidu.carlife.oppo` 是 Car+ 内部的 CarLife 模块（没有启动入口），不是能单独用的 App；
   应用里只把**能启动的车联 App**当来源：小米 CarWith、荣耀车联、vivo 智能车载、OPPO Car+、百度 CarLife+。

@@ -391,7 +391,7 @@ internal object CarPlusSender : Sender {
         "com.oplus.ocs.carlink", "com.heytap.opluscarlink", "com.oplus.carwith",
     )
     override val brandKeys = listOf("oppo", "oneplus", "realme", "oplus")
-    override val hint = "在「智慧车载」里连接，并把自定义分辨率设成仪表尺寸"
+    override val hint = "在 Car+ 里连接，并把自定义分辨率设成仪表尺寸"
 
     // OnePlus/OPPO 实测：`CarlifeActivity` 会启动 CarLife 内核（端口 7/7）但不一定显示界面；
     // `DriveModeActivity` 是 Car+ 的驾驶模式主页。两个都拉一次：前者起引擎，后者给可见界面。
