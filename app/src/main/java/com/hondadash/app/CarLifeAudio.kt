@@ -6,15 +6,16 @@ import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 
 /**
  * 播放 CarLife 手机端发来的 PCM：
  * - MEDIA 9240：0x30001 初始化，0x30006 PCM；
  * - TTS 9241：0x40001 初始化，0x40003 PCM。
  *
- * 车机侧不播放时，CarWith/Car+ 会把媒体音频切到 CarLife 通道，
- * 表现为「投上了但蓝牙音乐没声音」；这里按手机当前音频输出播放
- * （连着车机 A2DP 就走蓝牙，否则走手机扬声器）。
+ * <p>网络读线程只负责入队，真正写 AudioTrack 在独立播放线程；
+ * 队列满时丢最旧的包，避免车联的音频突发反过来卡住视频/触摸。
  */
 internal class CarLifeAudio(
     context: Context,
@@ -22,23 +23,17 @@ internal class CarLifeAudio(
 ) {
     private val appContext = context.applicationContext
     private val audioManager = appContext.getSystemService(AudioManager::class.java)
+    private val media = ChannelPlayer(false)
+    private val tts = ChannelPlayer(true)
+    private var loggedInit = false
+    private var loggedMediaPackets = 0
+    private var loggedTtsPackets = 0
 
     private data class Track(
         val track: AudioTrack,
         val rate: Int,
         val channels: Int,
     )
-
-    private val lock = Any()
-    private var media: Track? = null
-    private var tts: Track? = null
-    private var mediaRate = 48_000
-    private var mediaChannels = 2
-    private var ttsRate = 16_000
-    private var ttsChannels = 1
-    private var loggedInit = false
-    private var loggedMediaPackets = 0
-    private var loggedTtsPackets = 0
 
     fun onFrame(isTts: Boolean, messageId: Int, body: ByteArray) {
         if (body.isEmpty()) return
@@ -59,65 +54,118 @@ internal class CarLifeAudio(
                         + " len=" + body.size + " head=" + hex(body, 24))
                     return
                 }
-                synchronized(lock) {
-                    if (isTts || messageId == MSG_TTS_INIT) {
-                        ttsRate = parsed.first
-                        ttsChannels = parsed.second
-                    } else {
-                        mediaRate = parsed.first
-                        mediaChannels = parsed.second
-                    }
-                }
+                val ttsPacket = isTts || messageId == MSG_TTS_INIT
+                if (ttsPacket) tts.setFormat(parsed.first, parsed.second)
+                else media.setFormat(parsed.first, parsed.second)
                 if (!loggedInit) {
                     loggedInit = true
-                    log("CarLife 音频：${if (isTts || messageId == MSG_TTS_INIT) "导航" else "媒体"} "
+                    log("CarLife 音频：${if (ttsPacket) "导航" else "媒体"} "
                         + "${parsed.first}Hz ${parsed.second}ch")
                 }
             }
 
             MSG_MEDIA_PCM, MSG_TTS_PCM -> {
                 val ttsPacket = isTts || messageId == MSG_TTS_PCM
-                synchronized(lock) {
-                    val track = ensure(ttsPacket)
-                    if (track == null) return
-                    try {
-                        track.track.write(body, 0, body.size, AudioTrack.WRITE_BLOCKING)
-                    } catch (error: Exception) {
-                        log("CarLife 音频写入失败：" + (error.message ?: error.javaClass.simpleName))
-                        release(ttsPacket)
-                    }
-                }
+                if (ttsPacket) tts.offer(body) else media.offer(body)
             }
         }
     }
 
     fun close() {
-        synchronized(lock) {
-            releaseLocked(media)
-            releaseLocked(tts)
-            media = null
-            tts = null
+        media.close()
+        tts.close()
+    }
+
+    private inner class ChannelPlayer(private val ttsPacket: Boolean) {
+        private val queue = LinkedBlockingQueue<ByteArray>(24)
+        @Volatile private var running = true
+        @Volatile private var rate = if (ttsPacket) 16_000 else 48_000
+        @Volatile private var channels = if (ttsPacket) 1 else 2
+        @Volatile private var formatDirty = false
+        @Volatile private var currentTrack: Track? = null
+        private var dropped = 0
+        private val worker = Thread({ playLoop() }, "carlife-audio-" + (if (ttsPacket) "tts" else "media"))
+            .apply { isDaemon = true; start() }
+
+        fun setFormat(nextRate: Int, nextChannels: Int) {
+            if (nextRate == rate && nextChannels == channels) return
+            rate = nextRate
+            channels = nextChannels
+            formatDirty = true
+            queue.clear()
+        }
+
+        fun offer(pcm: ByteArray) {
+            if (queue.offer(pcm)) return
+            queue.poll()
+            if (dropped++ < 3) log("CarLife 音频队列满，丢弃旧包（不影响视频）")
+            queue.offer(pcm)
+        }
+
+        fun close() {
+            running = false
+            queue.clear()
+            worker.interrupt()
+            runCatching { worker.join(250) }
+            runCatching { currentTrack?.track?.stop() }
+            runCatching { worker.join(250) }
+            releaseTrack(currentTrack)
+            currentTrack = null
+        }
+
+        private fun playLoop() {
+            var track: Track? = null
+            var trackRate = 0
+            var trackChannels = 0
+            var lastUnderrun = 0
+            while (running) {
+                val pcm = try {
+                    queue.poll(200, TimeUnit.MILLISECONDS)
+                } catch (_: InterruptedException) {
+                    break
+                }
+                if (!running) break
+                if (pcm == null) continue
+                val nextRate = rate
+                val nextChannels = channels
+                if (track == null || trackRate != nextRate || trackChannels != nextChannels || formatDirty) {
+                    releaseTrack(track)
+                    track = createTrack(nextRate, nextChannels, ttsPacket)
+                    currentTrack = track
+                    trackRate = nextRate
+                    trackChannels = nextChannels
+                    formatDirty = false
+                    if (track == null) {
+                        queue.clear()
+                        continue
+                    }
+                }
+                try {
+                    track.track.write(pcm, 0, pcm.size, AudioTrack.WRITE_BLOCKING)
+                } catch (error: Exception) {
+                    log("CarLife 音频写入失败：" + (error.message ?: error.javaClass.simpleName))
+                    releaseTrack(track)
+                    track = null
+                    currentTrack = null
+                    continue
+                }
+                val underrun = runCatching { track.track.underrunCount }.getOrDefault(0)
+                if (underrun > lastUnderrun) {
+                    lastUnderrun = underrun
+                    log("CarLife 音频欠载 " + underrun + " 次（缓冲不足）")
+                }
+            }
+            releaseTrack(track)
+            currentTrack = null
         }
     }
 
-    private fun ensure(ttsPacket: Boolean): Track? {
-        val existing = if (ttsPacket) tts else media
-        val rate = if (ttsPacket) ttsRate else mediaRate
-        val channels = if (ttsPacket) ttsChannels else mediaChannels
-        if (existing != null && existing.rate == rate && existing.channels == channels) return existing
-        release(ttsPacket)
-        val created = create(rate, channels, ttsPacket) ?: return null
-        if (ttsPacket) tts = created else media = created
-        return created
-    }
-
-    private fun create(rate: Int, channels: Int, tts: Boolean): Track? {
+    private fun createTrack(rate: Int, channels: Int, tts: Boolean): Track? {
         val mask = if (channels == 1) AudioFormat.CHANNEL_OUT_MONO else AudioFormat.CHANNEL_OUT_STEREO
         val mediaVolume = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: -1
         val mediaMax = audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: -1
         // 有些车联会把媒体音量压到 0，但导航音量正常；这时用导航通道兜底，至少能听见声音。
-        val fallbackToGuidance = !tts && mediaVolume == 0 &&
-            (audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0) == 0
+        val fallbackToGuidance = !tts && mediaVolume == 0
         val device = chooseDevice(tts)
         val usage = if (tts || fallbackToGuidance) {
             AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE
@@ -129,6 +177,8 @@ internal class CarLifeAudio(
             log("CarLife 音频不支持 ${rate}Hz ${channels}ch")
             return null
         }
+        // 约 200ms 缓冲，吸收车联音频的突发和 Wi-Fi 抖动；太小会一卡一卡。
+        val bufferBytes = maxOf(min * 4, rate * channels * 2 / 5)
         return runCatching {
             val track = AudioTrack.Builder()
                 .setAudioAttributes(
@@ -147,7 +197,7 @@ internal class CarLifeAudio(
                         .setChannelMask(mask)
                         .build(),
                 )
-                .setBufferSizeInBytes(min * 4)
+                .setBufferSizeInBytes(bufferBytes)
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
             if (device != null) {
@@ -165,16 +215,6 @@ internal class CarLifeAudio(
         }.onFailure {
             log("CarLife 音频通道打不开：" + (it.message ?: it.javaClass.simpleName))
         }.getOrNull()
-    }
-
-    private fun release(ttsPacket: Boolean) {
-        if (ttsPacket) {
-            releaseLocked(tts)
-            tts = null
-        } else {
-            releaseLocked(media)
-            media = null
-        }
     }
 
     private fun chooseDevice(tts: Boolean): AudioDeviceInfo? {
@@ -218,7 +258,7 @@ internal class CarLifeAudio(
         else -> "音频设备($type)"
     }
 
-    private fun releaseLocked(value: Track?) {
+    private fun releaseTrack(value: Track?) {
         runCatching { value?.track?.stop() }
         runCatching { value?.track?.release() }
     }
