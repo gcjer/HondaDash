@@ -63,7 +63,8 @@ def main() -> None:
     data = target.read_bytes()
 
     def compact(text: str, limit: int = 600) -> str:
-        """更新弹窗只显示要点：去掉空行，最长 600 字符。"""
+        """更新弹窗只显示要点：去掉模板注释与空行，最长 600 字符。"""
+        text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
         lines = [line.strip() for line in text.splitlines() if line.strip()]
         result = "\n".join(lines)
         return result if len(result) <= limit else result[:limit].rstrip() + " …"

@@ -27,6 +27,13 @@ ARCHIVE = ROOT / "docs/release-notes"
 STUB = "<!-- 写本版本的更新要点，发版后会被归档到 docs/release-notes/ 并清空 -->\n- \n"
 
 
+def clean_notes(text: str) -> str:
+    """去掉模板 HTML 注释与空行，避免更新弹窗里出现写作提示。"""
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return "\n".join(lines).strip()
+
+
 def git(*args: str, capture: bool = True) -> str:
     result = subprocess.run(["git", *args], cwd=ROOT, text=True, capture_output=capture)
     if result.returncode != 0:
@@ -80,8 +87,11 @@ def main() -> None:
         raise SystemExit("RELEASE_NOTES.md 没有改动：先写更新说明再发版（它会被写进 update.json）")
 
     # 本版本的说明单独归档，update.json 只读这一份——保证弹窗里只有"这次更新了什么"
+    notes = clean_notes(NOTES.read_text(encoding="utf-8"))
+    if not notes:
+        raise SystemExit("RELEASE_NOTES.md 去掉注释后没有内容")
     ARCHIVE.mkdir(parents=True, exist_ok=True)
-    (ARCHIVE / f"v{next_name}.md").write_text(NOTES.read_text(encoding="utf-8").strip() + "\n", encoding="utf-8")
+    (ARCHIVE / f"v{next_name}.md").write_text(notes + "\n", encoding="utf-8")
     NOTES.write_text(STUB, encoding="utf-8")
 
     updated = re.sub(r"versionCode\s*=\s*\d+", f"versionCode = {next_code}", text)
