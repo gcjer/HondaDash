@@ -753,24 +753,34 @@ class MainActivity : ComponentActivity() {
             modifier.fillMaxWidth().heightIn(min = 54.dp).padding(horizontal = 20.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // label 是唯一带权重的子项：尾部（值/开关/箭头）先按自身宽度测量，
-            // 剩下的空间全给 label，够长就不省略，太长才省略号截断。
-            Text(
-                label,
-                Modifier.weight(1f),
-                style = MaterialTheme.typography.bodyLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (detail != null) {
+            // 长值（分辨率、端口、来源说明）放到标题下面，避免被挤成一行省略号或看起来像缩进。
+            val longDetail = detail != null && (detail.length > 10 || detail.contains('·'))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    label,
+                    style = MaterialTheme.typography.bodyLarge,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (longDetail) {
+                    Text(
+                        detail.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (detail != null && !longDetail) {
                 Text(
                     detail,
-                    Modifier.padding(start = 12.dp).widthIn(max = 132.dp),
+                    Modifier.padding(start = 12.dp).widthIn(max = 150.dp),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.End,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -854,26 +864,21 @@ class MainActivity : ComponentActivity() {
                         Pill("运行中", MaterialTheme.colorScheme.primary)
                     }
                 }
-                // 外框固定为仪表画布比例（本田 3:4），里面按 CarLife 实际画面比例等比居中，
-                // 这样开场和出画后卡片大小不变，也正好预览仪表上的黑边效果。
+                // 首页按 CarLife 源画面比例直接铺满，不再套仪表画布的外框，
+                // 所以不会出现上下/左右黑边；仪表画布的检查放到「模拟输出」页。
                 val videoRatio = state.width.toFloat() / state.height.coerceAtLeast(1)
-                val frameRatio = state.dashWidth.toFloat() / state.dashHeight.coerceAtLeast(1)
-                BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val frameWidth = androidx.compose.ui.unit.min(maxWidth, 360.dp * frameRatio)
                 Box(
-                    Modifier.width(frameWidth).aspectRatio(frameRatio).align(Alignment.Center)
+                    Modifier.fillMaxWidth().aspectRatio(videoRatio)
                         .clip(RoundedCornerShape(16.dp)).background(UiColor(0xFF0B0D12)),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (state.carLifeRunning) {
                         AndroidView(
-                            // 视频按自身比例等比放大到外框内，多出来的地方就是仪表上会看到的黑边
-                            modifier = if (videoRatio >= frameRatio) Modifier.fillMaxWidth().aspectRatio(videoRatio)
-                            else Modifier.fillMaxHeight().aspectRatio(videoRatio),
+                            modifier = Modifier.fillMaxSize(),
                             factory = { PreviewView(it, service) },
                         )
                         Text(
-                            "仪表画布 ${state.dashWidth}×${state.dashHeight} · 自适应",
+                            "源画面 ${state.width}×${state.height}",
                             modifier = Modifier.align(Alignment.TopStart).padding(start = 12.dp, top = 10.dp),
                             style = MaterialTheme.typography.labelSmall,
                             color = UiColor.White.copy(alpha = 0.35f),
@@ -902,7 +907,6 @@ class MainActivity : ComponentActivity() {
                                 style = MaterialTheme.typography.bodySmall)
                         }
                     }
-                }
                 }
                 val source = CarLifeSource.primary(this@MainActivity)
                 if (source == null) {
