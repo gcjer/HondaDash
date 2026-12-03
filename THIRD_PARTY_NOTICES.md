@@ -12,3 +12,13 @@
   `CarlifeChannel`、`CarlifeTouch`、`Pb`、`Aes`、`AvcStream`、`EncodeSize`、`RsaKey`、`LanPeers`、
   `CarPlusLauncher`、`VendorDetect` 移植自 CarOne，用于实验性的 CarLife 车机端引擎与厂商启动器。
 - 依 GPL-3.0 与 AGPL-3.0 的兼容性，本仓库整体仍按 AGPL-3.0 分发；修改这些文件时请保留本声明。
+
+
+## QITOU (AGPL-3.0-or-later)
+
+- 项目：https://github.com/yuppiesnotzhuhao/QITOU
+- 许可：GNU Affero General Public License v3.0 or later
+- 借用：`CarLifeAddresses` 的「回环 → Wi-Fi → P2P IPv4」多地址探测思路，以及
+  Xiaomi CarWith / vivo Jovi InCar / 荣耀车联的入口列表（`com.carwith.launcher...UCarScreenSettingsActivity`、
+  `miui.intent.action.UCAR_APP_SETTINGS`、vivo `carlauncher://.../joviincar` 深链与 `CARLIFE_WLAN` action）。
+  代码按本仓库风格重写，未直接复制其类。

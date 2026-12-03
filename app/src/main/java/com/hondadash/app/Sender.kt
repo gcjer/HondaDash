@@ -84,6 +84,21 @@ internal object Launch {
         return false
     }
 
+    /** 深链 / URI（例如 vivo 的 Jovi InCar 设置首页）。 */
+    fun uri(
+        context: Context,
+        pkg: String,
+        value: String,
+        size: Pair<Int, Int>?,
+        log: (String) -> Unit,
+    ): Boolean {
+        val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(value))
+            .setPackage(pkg)
+            .addFlags(FLAGS)
+        size?.let { putSize(intent, it.first, it.second) }
+        return start(context, intent, "$pkg（$value）", log)
+    }
+
     /** 有些厂商只暴露一个 action（例如 vivo 的 CARLIFE_WLAN）。 */
     fun action(
         context: Context,
@@ -187,18 +202,21 @@ internal object CarWithSender : Sender {
     // HyperOS 上 CarLife*Activity 已不存在（实测报 Unable to find explicit activity class），
     // UCarConnectInfoActivity 存在；其余 UCar* 是各版本可能的主页/连接页，失败会被忽略。
     private val entries = listOf(
-        // 小米 CarWith 的投屏入口（MotoLife 用的就是它；1.0.18 旧版没有这个 Activity，会继续往下试）
-        "com.miui.carlink.castfwk.usb.CarlifeAdbActivity",
+        // QITOU 实测：CarWith 没有 MAIN/LAUNCHER 入口，但把一级设置页 UCarScreenSettingsActivity
+        // 导出给外部；先开这个页面，用户可以在里面进 CarLife → 无线连接。
+        "com.carwith.launcher.settings.phone.UCarScreenSettingsActivity",
         "com.carwith.launcher.settings.phone.UCarConnectInfoActivity",
         "com.carwith.launcher.settings.phone.UCarSettingsActivity",
         "com.carwith.launcher.settings.phone.UCarMainActivity",
         "com.carwith.launcher.settings.phone.UCarConnectActivity",
         "com.carwith.launcher.settings.phone.UCarHomeActivity",
-        "com.carwith.launcher.settings.phone.UCarScreenSettingsActivity",
+        // 部分新版本 CarWith 的投屏入口（1.0.18 没有，会自动跳过）
+        "com.miui.carlink.castfwk.usb.CarlifeAdbActivity",
         "com.carwith.launcher.settings.phone.carlife.CarLifeWirelessConnectActivity",
         "com.carwith.launcher.settings.phone.carlife.CarLifeWlanConnectActivity",
         "com.carwith.launcher.settings.phone.carlife.CarLifeConnectActivity",
     )
+    private val homeAction = "miui.intent.action.UCAR_APP_SETTINGS"
 
     override fun isInstalled(context: Context) = packages.any { Launch.installed(context, it) }
 
@@ -222,7 +240,13 @@ internal object CarWithSender : Sender {
             for (activity in entries) {
                 if (Launch.component(context, pkg, activity, size, log)) return true
             }
+            if (Launch.action(context, pkg, homeAction, size, log)) return true
             if (Launch.best(context, pkg, size, log)) return true
+        }
+        // CarWith 页面都打不开时，退回百度 CarLife 组件（QITOU 同样兜底）
+        if (CarLifeSender.launch(context, size, log)) {
+            log("[SENDER] 已退回百度 CarLife 组件")
+            return true
         }
         return false
     }
@@ -286,7 +310,13 @@ internal object VivoSender : Sender {
 
     override fun launch(context: Context, size: Pair<Int, Int>?, log: (String) -> Unit): Boolean {
         if (Launch.installed(context, "com.vivo.carlauncher")) {
-            // vivo 的无线车联引导：action + 指定 Activity（MotoLife 的入口）
+            // Jovi InCar 7.0.0.8 的「一级设置首页」深链（QITOU 实测）
+            if (Launch.uri(
+                    context, "com.vivo.carlauncher",
+                    "carlauncher://com.vivo.carlauncher.settings/joviincar?from=8&usejoviincar=true",
+                    size, log,
+                )
+            ) return true
             if (Launch.action(
                     context, "com.vivo.carlauncher",
                     "vivo.carlauncher.intent.action.CARLIFE_WLAN", size, log,
@@ -295,6 +325,11 @@ internal object VivoSender : Sender {
             if (Launch.component(
                     context, "com.vivo.carlauncher",
                     "com.vivo.connectguide.activity.connect.CarLifeWlanConnectActivity", size, log,
+                )
+            ) return true
+            if (Launch.component(
+                    context, "com.vivo.carlauncher",
+                    "com.vivo.carlauncher.activity.CarLauncherActivity", size, log,
                 )
             ) return true
         }
@@ -310,7 +345,13 @@ internal object VivoSender : Sender {
             log("[SENDER] vivo 智能车载未安装")
             return false
         }
-        return Launch.best(context, pkg, size, log)
+        if (Launch.best(context, pkg, size, log)) return true
+        // 退回百度 CarLife 组件
+        if (CarLifeSender.launch(context, size, log)) {
+            log("[SENDER] 已退回百度 CarLife 组件")
+            return true
+        }
+        return false
     }
 }
 

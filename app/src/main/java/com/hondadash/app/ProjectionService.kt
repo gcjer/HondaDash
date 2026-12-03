@@ -371,6 +371,7 @@ class ProjectionService : Service() {
             + " · " + current.connection)
         appendLine("投屏: " + current.output + " · 运行=" + current.outputRunning + " · 测试图=" + current.testPattern)
         appendLine("CarLife 端口: " + CarLifeProbe.describe() + " · 监听者=" + CarLifeProbe.ownerLabel(this@ProjectionService))
+        appendLine("CarLife 发送端候选: " + CarLifeAddresses.candidates(this@ProjectionService).joinToString("、"))
         appendLine(CarLinkEcosystem.report(this@ProjectionService).prependIndent(""))
         appendLine("CarLife 组件: " + CarLifeSource.installed(this@ProjectionService)
             .joinToString("、") { it.title + "(" + it.packages.firstOrNull().orEmpty() + ")" }
@@ -746,6 +747,9 @@ class ProjectionService : Service() {
         override val canvasHeight: Int get() = link.canvasHeight
 
         override fun start() {
+            val host = CarLifeAddresses.probe(this@ProjectionService) ?: "127.0.0.1"
+            link.setTarget(host)
+            record("[CARLIFE] 发送端地址=" + host)
             link.connect(180_000)
         }
 
@@ -928,8 +932,6 @@ class ProjectionService : Service() {
             private set
 
         init {
-            link.setTarget("127.0.0.1", 3000)
-            link.setPeerMode(true)
             link.setCarScreen(requestedCanvasWidth, requestedCanvasHeight)
             link.setFirstFrame(CarlifePlusLink.FirstFrame.HANDSHAKE)
             link.setListener(this)
@@ -939,6 +941,9 @@ class ProjectionService : Service() {
         override val canvasHeight: Int get() = if (height > 0) height else requestedCanvasHeight
 
         override fun start() {
+            val host = CarLifeAddresses.probe(this@ProjectionService) ?: "127.0.0.1"
+            link.setTarget(host, 3000)
+            record("[CARLIFE] 发送端地址=" + host)
             link.start()
         }
 

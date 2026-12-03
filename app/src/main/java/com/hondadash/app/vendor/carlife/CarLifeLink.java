@@ -138,6 +138,8 @@ public final class CarLifeLink {
 
     private volatile boolean running;
     private volatile boolean closed;
+    /** CarLife 手机端监听地址：默认回环，小米 CarWith 等可能绑在 Wi-Fi/P2P IPv4。 */
+    private volatile String targetHost = "127.0.0.1";
 
     // 握手状态
     private volatile boolean versionMatched;
@@ -265,6 +267,13 @@ public final class CarLifeLink {
 
     // ------------------------------------------------------------ 连接
 
+    /** 设置 CarLife 手机端监听地址；必须在 connect 前调用。 */
+    public void setTarget(String host) {
+        if (host != null && !host.trim().isEmpty()) {
+            targetHost = host.trim();
+        }
+    }
+
     /** 依次连接 7 个端口；在 {@code deadlineMs} 之前不断重试（手机端可能还在启动）。 */
     public void connect(long deadlineMs) {
         running = true;
@@ -272,10 +281,14 @@ public final class CarLifeLink {
         int attempt = 0;
         InetAddress loopback;
         try {
-            loopback = InetAddress.getByAddress(new byte[]{127, 0, 0, 1});
+            loopback = InetAddress.getByName(targetHost);
         } catch (Exception e) {
-            close("无效的回环地址: " + e);
-            return;
+            try {
+                loopback = InetAddress.getByAddress(new byte[]{127, 0, 0, 1});
+            } catch (Exception ignored) {
+                close("无效的 CarLife 地址: " + targetHost);
+                return;
+            }
         }
 
         while (running && !closed) {
