@@ -25,8 +25,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -82,6 +84,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Color as UiColor
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -151,7 +157,7 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    private enum class Page { HOME, INSTRUMENT, SETTINGS, LOGS, ABOUT }
+    private enum class Page { HOME, INSTRUMENT, LOCAL, SIM, SETTINGS, LOGS, ABOUT }
 
     private data class Installing(
         val update: AndroidUpdates.Update,
@@ -353,7 +359,7 @@ class MainActivity : ComponentActivity() {
 
         fun parent(target: Page): Page? = when (target) {
             Page.HOME -> null
-            Page.INSTRUMENT, Page.SETTINGS -> Page.HOME
+            Page.INSTRUMENT, Page.LOCAL, Page.SIM, Page.SETTINGS -> Page.HOME
             Page.LOGS, Page.ABOUT -> Page.SETTINGS
         }
         fun back() {
@@ -416,10 +422,14 @@ class MainActivity : ComponentActivity() {
                                     service, state,
                                     fullscreen = { fullscreen = true },
                                     openInstrument = { page = Page.INSTRUMENT },
+                                    openLocal = { page = Page.LOCAL },
+                                    openSim = { page = Page.SIM },
                                     onScan = { scan() },
                                     onShow = { title, message, url -> detail = Detail(title, message, url = url) },
                                 )
                                 Page.INSTRUMENT -> if (service != null) Instrument(service, state)
+                                Page.LOCAL -> if (service != null) LocalCarLife(service, state)
+                                Page.SIM -> if (service != null) Simulation(service, state)
                                 Page.SETTINGS -> Settings(
                                     state = state, idle = idle, automatic = automatic, accelerated = accelerated,
                                     onScan = { scan() },
@@ -666,6 +676,8 @@ class MainActivity : ComponentActivity() {
                 Text(
                     when (page) {
                         Page.INSTRUMENT -> "仪表"
+                        Page.LOCAL -> "本地车联"
+                        Page.SIM -> "模拟输出"
                         Page.SETTINGS -> "设置"
                         Page.LOGS -> "日志"
                         Page.ABOUT -> "关于"
@@ -774,6 +786,8 @@ class MainActivity : ComponentActivity() {
         state: ProjectionState,
         fullscreen: () -> Unit,
         openInstrument: () -> Unit,
+        openLocal: () -> Unit,
+        openSim: () -> Unit,
         onScan: () -> Unit,
         onShow: (String, String, String?) -> Unit,
     ) {
@@ -965,6 +979,12 @@ class MainActivity : ComponentActivity() {
         }
 
         Card {
+            Item("本地车联（仅预览）", "不连仪表，只看手机车联画面") { openLocal() }
+            Separator()
+            Item("模拟输出（画布检查）", "缩放、黑边、安全区") { openSim() }
+        }
+
+        Card {
             Item("仪表", if (state.connected) "已连接" else if (state.connecting) "连接中…" else "未连接") { openInstrument() }
             if (!state.connected && !state.connecting) {
                 Separator()
@@ -1139,6 +1159,117 @@ class MainActivity : ComponentActivity() {
     // ------------------------------------------------------------------ 设置
 
     @Composable
+    private fun LocalCarLife(service: ProjectionService, state: ProjectionState) {
+        Card {
+            Item("状态", if (state.carLifeRunning) "运行中" else "未启动")
+            Separator()
+            Item("CarLife 源", "${state.width}×${state.height}")
+            Separator()
+            if (!state.carLifeRunning) {
+                Item("启动本地车联", "不连仪表，只在本机预览") { service.startCarLife(withInstrument = false) }
+                Item("打开车联 App", CarLifeSource.primary(this@MainActivity)?.title ?: "车联") {
+                    openCarLife(this@MainActivity, service)
+                }
+            } else {
+                Item("停止本地车联", null) { service.stopCarLife() }
+            }
+        }
+        if (state.carLifeRunning) {
+            Card {
+                val ratio = state.width.toFloat() / state.height.coerceAtLeast(1)
+                Box(
+                    Modifier.fillMaxWidth().aspectRatio(ratio)
+                        .clip(RoundedCornerShape(12.dp)).background(UiColor(0xFF0B0D12)),
+                ) {
+                    AndroidView(modifier = Modifier.fillMaxSize(), factory = { PreviewView(it, service) })
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun Simulation(service: ProjectionService, state: ProjectionState) {
+        var scaleMenu by remember { mutableStateOf(false) }
+        Card {
+            Item("车机画布", "${state.dashWidth}×${state.dashHeight}")
+            Separator()
+            Item("CarLife 源", "${state.width}×${state.height}")
+            Separator()
+            Box {
+                Item(
+                    "适配方式",
+                    when (state.scale) {
+                        StreamProfile.Scale.CROP -> "铺满居中"
+                        StreamProfile.Scale.CROP_RIGHT -> "铺满偏右"
+                        StreamProfile.Scale.CROP_LEFT -> "铺满偏左"
+                        else -> "适应（留黑边）"
+                    },
+                    enabled = !state.outputRunning,
+                ) { scaleMenu = true }
+                DropdownMenu(scaleMenu, { scaleMenu = false }) {
+                    listOf(
+                        StreamProfile.Scale.FIT to "适应（留黑边）",
+                        StreamProfile.Scale.CROP to "铺满（居中裁）",
+                        StreamProfile.Scale.CROP_RIGHT to "铺满（偏右）",
+                        StreamProfile.Scale.CROP_LEFT to "铺满（偏左）",
+                    ).forEach { (scale, title) ->
+                        DropdownMenuItem(text = { Text(title) }, onClick = {
+                            service.selectScale(scale)
+                            scaleMenu = false
+                        })
+                    }
+                }
+            }
+            Separator()
+            if (!state.carLifeRunning) {
+                Item("启动本地车联", "先出画面再检查") { service.startCarLife(withInstrument = false) }
+            } else {
+                Item("停止本地车联", null) { service.stopCarLife() }
+            }
+        }
+        Card {
+            val frameRatio = state.dashWidth.toFloat() / state.dashHeight.coerceAtLeast(1)
+            val contentRatio = state.width.toFloat() / state.height.coerceAtLeast(1)
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val frameWidth = androidx.compose.ui.unit.min(maxWidth, 420.dp)
+                Box(
+                    Modifier.width(frameWidth).aspectRatio(frameRatio)
+                        .clip(RoundedCornerShape(12.dp)).background(UiColor.Black),
+                ) {
+                    if (state.carLifeRunning) {
+                        val fit = state.scale == StreamProfile.Scale.FIT
+                        val modifier = when {
+                            fit && contentRatio >= frameRatio -> Modifier.fillMaxWidth().aspectRatio(contentRatio)
+                            fit -> Modifier.fillMaxHeight().aspectRatio(contentRatio)
+                            contentRatio >= frameRatio -> Modifier.fillMaxHeight().aspectRatio(contentRatio)
+                            else -> Modifier.fillMaxWidth().aspectRatio(contentRatio)
+                        }
+                        AndroidView(modifier = modifier, factory = { PreviewView(it, service) })
+                    } else {
+                        Text(
+                            "启动本地车联后，在这里检查黑边、裁切和安全区",
+                            Modifier.align(Alignment.Center).padding(20.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = UiColor.White.copy(alpha = 0.5f),
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                    Canvas(Modifier.fillMaxSize()) {
+                        val insetX = size.width * 0.05f
+                        val insetY = size.height * 0.05f
+                        drawRect(
+                            color = UiColor.White.copy(alpha = 0.35f),
+                            topLeft = Offset(insetX, insetY),
+                            size = Size(size.width - insetX * 2, size.height - insetY * 2),
+                            style = Stroke(width = 2f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f))),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
     private fun Settings(
         state: ProjectionState,
         idle: Boolean,
@@ -1159,6 +1290,22 @@ class MainActivity : ComponentActivity() {
         onProbePorts: () -> Unit,
         onShow: (String, String, String?) -> Unit,
     ) {
+        var tab by rememberSaveable { mutableStateOf(0) }
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            listOf("连接", "画面", "后台", "诊断", "实验", "关于").forEachIndexed { index, title ->
+                TextButton(onClick = { tab = index }) {
+                    Text(
+                        title,
+                        color = if (tab == index) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        if (tab == 0) {
         Section("车联")
         Card {
             var sourceMenu by remember { mutableStateOf(false) }
@@ -1237,6 +1384,8 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        }
+        if (tab == 1) {
         Section("画面")
         Card {
             var expanded by remember { mutableStateOf(false) }
@@ -1336,6 +1485,8 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        }
+        if (tab == 2) {
         Section("稳定性")
         Card {
             Item(
@@ -1364,6 +1515,8 @@ class MainActivity : ComponentActivity() {
             )
         }
 
+        }
+        if (tab == 3) {
         Section("诊断")
         Card {
             Item("导出日志", "文本文件", enabled = service != null) { service?.exportDiagnostics() }
@@ -1381,6 +1534,8 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        }
+        if (tab == 4) {
         Section("实验")
         Card {
             var engineMenu by remember { mutableStateOf(false) }
@@ -1406,6 +1561,8 @@ class MainActivity : ComponentActivity() {
             Item("诊断车联", "看端口 7/7 与监听者") { onDiagnose() }
         }
 
+        }
+        if (tab == 5) {
         Section("更新")
         Card {
             Item("自动检查更新", trailing = { Switch(automatic, onCheckedChange = onAutomatic) })
@@ -1434,6 +1591,7 @@ class MainActivity : ComponentActivity() {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        }
     }
 
     // ------------------------------------------------------------------ 日志

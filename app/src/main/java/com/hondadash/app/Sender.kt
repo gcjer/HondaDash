@@ -61,6 +61,27 @@ internal object Launch {
         return start(context, intent, "$pkg/$activity", log)
     }
 
+    /** 带 Intent extras 的入口（OPPO 的连接引导页需要 protocol_type/connect_type）。 */
+    fun componentExtras(
+        context: Context,
+        pkg: String,
+        activity: String,
+        extras: Map<String, Any>,
+        size: Pair<Int, Int>?,
+        log: (String) -> Unit,
+    ): Boolean {
+        val intent = Intent().setComponent(ComponentName(pkg, activity)).addFlags(FLAGS)
+        extras.forEach { (key, value) ->
+            when (value) {
+                is Int -> intent.putExtra(key, value)
+                is Boolean -> intent.putExtra(key, value)
+                is String -> intent.putExtra(key, value)
+            }
+        }
+        size?.let { putSize(intent, it.first, it.second) }
+        return start(context, intent, "$pkg/$activity", log)
+    }
+
     fun app(context: Context, pkg: String, size: Pair<Int, Int>?, log: (String) -> Unit): Boolean {
         val intent = runCatching { context.packageManager.getLaunchIntentForPackage(pkg) }.getOrNull()
         if (intent != null) {
@@ -282,7 +303,12 @@ internal object HonorSender : Sender {
                 log("[SENDER] 已打开荣耀车联连接页")
                 return true
             }
-            log("[SENDER] 荣耀车联连接页被拒，改用 CarLife+ 荣耀版")
+            log("[SENDER] 荣耀车联连接页被拒，改试 SupportCarList")
+            if (Launch.component(
+                    context, "com.hihonor.auto",
+                    "com.hihonor.auto.SupportCarListActivity", size, log,
+                )
+            ) return true
         }
         if (Launch.installed(context, "com.baidu.carlife.honor")) {
             val opened = Launch.component(
@@ -374,6 +400,7 @@ internal object CarPlusSender : Sender {
     private val entrySuffixes = listOf(
         ".smartdrive.bluetoothmanager.CarBluetoothActivity",
         ".carmode.CarModeActivity",
+        ".settings.connect.WirelessConnectGuideActivity",
         ".settings.connect.ConnectTypeRouteActivity",
         ".settings.XGuiPreferenceActivity",
     )
@@ -388,7 +415,17 @@ internal object CarPlusSender : Sender {
             if (booted || shown) return true
             if (Launch.app(context, pkg, size, log)) return true
             for (suffix in entrySuffixes) {
-                if (Launch.component(context, pkg, pkg + suffix, size, log)) return true
+                // QITOU 实测：连接引导页带上协议/连接类型，直接进无线连接
+                val extras = when (suffix) {
+                    ".settings.connect.WirelessConnectGuideActivity" -> mapOf("type" to 3, "connect_type" to 1)
+                    ".settings.connect.ConnectTypeRouteActivity" -> mapOf("protocol_type" to 3, "connect_type" to 1)
+                    else -> emptyMap()
+                }
+                if (extras.isEmpty()) {
+                    if (Launch.component(context, pkg, pkg + suffix, size, log)) return true
+                } else if (Launch.componentExtras(context, pkg, pkg + suffix, extras, size, log)) {
+                    return true
+                }
             }
             if (Launch.best(context, pkg, size, log)) return true
         }
