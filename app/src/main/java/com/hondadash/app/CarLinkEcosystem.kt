@@ -29,20 +29,20 @@ internal object CarLinkEcosystem {
     )
 
     private val KNOWN = listOf(
-        Entry("com.oplus.ocar", "OPPO Car+（系统自带）", Kind.CARLIFE, true,
-            "可用。系统自带车联，内部调用 CarLife 内核；分辨率在「Car+ → 自定义分辨率」里设成车机尺寸"),
-        Entry("com.coloros.ocar", "OPPO Car+（ColorOS）", Kind.CARLIFE, true,
+        Entry("com.oplus.ocar", "OPPO 智慧车载（Car+，系统自带）", Kind.CARLIFE, true,
+            "可用。系统自带车联，内部调用 CarLife 内核；分辨率在「智慧车载（Car+）→ 自定义分辨率」里设成车机尺寸"),
+        Entry("com.coloros.ocar", "OPPO 智慧车载（Car+，ColorOS）", Kind.CARLIFE, true,
             "可用。与 com.oplus.ocar 同源，入口相同"),
-        Entry("com.oppo.ocar", "OPPO Car+（旧包名）", Kind.CARLIFE, true,
+        Entry("com.oppo.ocar", "OPPO 智慧车载（Car+，旧包名）", Kind.CARLIFE, true,
             "可用。旧版 ColorOS 的 Car+ 包名"),
-        Entry("com.oplus.car", "OPPO 车联（旧包名）", Kind.CARLIFE, true,
+        Entry("com.oplus.car", "OPPO 智慧车载（旧包名）", Kind.CARLIFE, true,
             "可用。旧版 ColorOS 的车联包名"),
         Entry("com.baidu.carlife", "百度 CarLife+（独立 App）", Kind.CARLIFE, true,
             "可用。打开后进「车机互联」，让它开始监听 7 个端口"),
         Entry("com.baidu.carlife.custom", "百度 CarLife+（定制版）", Kind.CARLIFE, true,
             "可用。定制版包名，入口与独立版一致"),
-        Entry("com.baidu.carlife.oppo", "Car+ 内置 CarLife 模块", Kind.CARLIFE, false,
-            "不能单独启动：它由 Car+ 通过 AIDL 调用，画布也由 Car+ 决定；请直接启动 Car+"),
+        Entry("com.baidu.carlife.oppo", "智慧车载（Car+）内置 CarLife 模块", Kind.CARLIFE, false,
+            "不能单独启动：它由 Car+ 通过 AIDL 调用，画布也由 Car+ 决定；请直接启动智慧车载（Car+）"),
         Entry("com.miui.carlink", "小米 CarWith", Kind.ICCOA, true,
             "可用。CarWith 内置 CarLife 内核：打开后进「CarLife → 无线连接」，用「CarLife 端口」确认 7/7"),
         Entry("com.hihonor.auto", "荣耀车联", Kind.ICCOA, true,
@@ -68,7 +68,7 @@ internal object CarLinkEcosystem {
         val found = detected(context)
         return buildString {
             if (found.isEmpty()) {
-                appendLine("车联生态：未检测到已知车联 App（本机需要 OPPO Car+、小米 CarWith、荣耀车联、vivo 智能车载或百度 CarLife）")
+                appendLine("车联生态：未检测到已知车联 App（本机需要 OPPO/一加/realme 智慧车载（Car+）、小米 CarWith、荣耀车联、vivo/iQOO 智能车载（Jovi InCar）或百度 CarLife+）")
             } else {
                 found.forEach { entry ->
                     appendLine("车联生态：" + entry.title + "（" + entry.kind.title + "，" + entry.packageName + "）"
@@ -76,7 +76,7 @@ internal object CarLinkEcosystem {
                 }
             }
             appendLine("说明：本应用对接的是 CarLife 的 HU 侧协议。判断某车联 App 能否用，看它内部有没有 CarLife 内核：" +
-                "目前只有 OPPO Car+ 在实机验证过；小米 CarWith / 荣耀车联 / vivo 智能车载需用「诊断车联」确认是否 7/7。" +
+                "目前只有 OPPO/一加/realme 智慧车载（Car+）在实机验证过；小米 CarWith / 荣耀车联 / vivo 智能车载需用「诊断车联」确认是否 7/7。" +
                 "HiCar 与纯 ICCOA 不带 CarLife 内核，无法使用。")
         }.trim()
     }

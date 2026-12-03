@@ -37,9 +37,9 @@ internal data class ProjectionState(
     /** CarLife 画面（协商结果）。初始按 CarLife 默认 768×432，避免首页预览先大后小。 */
     val width: Int = 768,
     val height: Int = 432,
-    /** 仪表画布（回包尺寸，默认 480×624，出画后按学习结果更新）。 */
-    val dashWidth: Int = 480,
-    val dashHeight: Int = 624,
+    /** 仪表画布（回包尺寸）。未学习前用 CarLife 默认 768×432 占位，出画后换成仪表真实尺寸。 */
+    val dashWidth: Int = 768,
+    val dashHeight: Int = 432,
     val outputRunning: Boolean = false,
     val testPattern: Boolean = false,
     val fps: Int = 20,
@@ -85,14 +85,15 @@ class ProjectionService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        val remembered = LearnedSizes.lookup(this)
         mutableState.update {
             it.copy(
                 fps = settings.getInt("fps", 20).takeIf { fps -> fps in listOf(20, 25, 30) } ?: 20,
-                // 预览框按 CarLife 默认 16:9；仪表画布仍用本田默认 3:4
+                // 预览框按 CarLife 默认 16:9；仪表画布优先用上次学到的真实尺寸
                 width = CARLIFE_DEFAULT_WIDTH,
                 height = CARLIFE_DEFAULT_HEIGHT,
-                dashWidth = HondaProfile.profile.width(),
-                dashHeight = HondaProfile.profile.height(),
+                dashWidth = remembered?.width ?: HondaProfile.profile.width(),
+                dashHeight = remembered?.height ?: HondaProfile.profile.height(),
                 learned = learnedLabel(),
                 dashIp = settings.getString("dash_ip", "") ?: "",
                 carLifeEngine = settings.getString("carlife_engine", "legacy") ?: "legacy",
@@ -729,7 +730,7 @@ class ProjectionService : Service() {
             val dash = LearnedSizes.lookup(this@ProjectionService)
             val mismatch = dash != null && (width != dash.width || height != dash.height)
             onState("画面源已协商 " + width + "×" + height + " · " + fps + " FPS，等待画面"
-                + if (mismatch) "（与车机 " + dash.width + "×" + dash.height + " 不一致：去 Car+ → 自定义分辨率 填 "
+                + if (mismatch) "（与车机 " + dash.width + "×" + dash.height + " 不一致：去 智慧车载（Car+）→ 自定义分辨率 填 "
                     + dash.width + "×" + dash.height + "，即可满屏无黑边）" else "")
         }
 

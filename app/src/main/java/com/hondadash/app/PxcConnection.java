@@ -100,8 +100,9 @@ final class PxcConnection implements AutoCloseable {
         this.route = route;
         this.listener = listener;
         this.label = route.name();
-        this.mediaWidth = 480;
-        this.mediaHeight = 640;
+        // 只是协商前的占位；仪表会用自己的采集配置覆盖（见 command 16）
+        this.mediaWidth = 768;
+        this.mediaHeight = 432;
     }
 
     void touchSink(TouchSink sink) { touchSink = sink; }

@@ -62,6 +62,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -72,6 +74,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -162,7 +166,7 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    private enum class Page { HOME, INSTRUMENT, LOCAL, SIM, SETTINGS, LOGS, ABOUT }
+    private enum class Page { HOME, SETTINGS, LOGS }
 
     private data class Installing(
         val update: AndroidUpdates.Update,
@@ -383,8 +387,7 @@ class MainActivity : ComponentActivity() {
 
         fun parent(target: Page): Page? = when (target) {
             Page.HOME -> null
-            Page.INSTRUMENT, Page.LOCAL, Page.SIM, Page.SETTINGS -> Page.HOME
-            Page.LOGS, Page.ABOUT -> Page.SETTINGS
+            else -> Page.HOME
         }
         fun back() {
             if (fullscreen) {
@@ -420,10 +423,34 @@ class MainActivity : ComponentActivity() {
                 }
             }
         } else {
-            Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
+            Scaffold(
+                containerColor = MaterialTheme.colorScheme.background,
+                bottomBar = {
+                    NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                        NavigationBarItem(
+                            selected = page == Page.HOME,
+                            onClick = { page = Page.HOME },
+                            icon = { Icon(Icons.Outlined.Home, null) },
+                            label = { Text("连接") },
+                        )
+                        NavigationBarItem(
+                            selected = page == Page.SETTINGS,
+                            onClick = { page = Page.SETTINGS },
+                            icon = { Icon(Icons.Outlined.Settings, null) },
+                            label = { Text("设置") },
+                        )
+                        NavigationBarItem(
+                            selected = page == Page.LOGS,
+                            onClick = { page = Page.LOGS },
+                            icon = { Icon(Icons.Outlined.Menu, null) },
+                            label = { Text("日志") },
+                        )
+                    }
+                },
+            ) { padding ->
                 // 注意：Scaffold 的 padding 已包含状态栏 inset，这里不能再 statusBarsPadding()，否则顶部空一大块
                 Column(Modifier.fillMaxSize().padding(padding)) {
-                    TopBar(page, onBack = { back() }, onSettings = { page = Page.SETTINGS })
+                    TopBar(page)
                     AnimatedContent(
                         targetState = page,
                         modifier = Modifier.fillMaxSize(),
@@ -445,9 +472,6 @@ class MainActivity : ComponentActivity() {
                                 else Home(
                                     service, state,
                                     fullscreen = { fullscreen = true },
-                                    openInstrument = { page = Page.INSTRUMENT },
-                                    openLocal = { page = Page.LOCAL },
-                                    openSim = { page = Page.SIM },
                                     onStart = { startFromUi() },
                                     onGuide = {
                                         guide = VendorGuides.forSender(CarLifeSource.primary(this@MainActivity))
@@ -455,9 +479,6 @@ class MainActivity : ComponentActivity() {
                                     onScan = { scan() },
                                     onShow = { title, message, url -> detail = Detail(title, message, url = url) },
                                 )
-                                Page.INSTRUMENT -> if (service != null) Instrument(service, state)
-                                Page.LOCAL -> if (service != null) LocalCarLife(service, state)
-                                Page.SIM -> if (service != null) Simulation(service, state)
                                 Page.SETTINGS -> Settings(
                                     state = state, idle = idle, automatic = automatic, accelerated = accelerated,
                                     onScan = { scan() },
@@ -479,13 +500,12 @@ class MainActivity : ComponentActivity() {
                                         accelerated = it
                                         GithubFetch.setAccelerated(this@MainActivity, it)
                                     },
-                                    service = service, onLogs = { page = Page.LOGS }, onAbout = { page = Page.ABOUT },
+                                    service = service,
                                     onCheck = { check(true) }, checking = checking,
                                     ports = ports, probing = probing,
                                     onShow = { title, message, url -> detail = Detail(title, message, url = url) },
                                 )
                                 Page.LOGS -> Logs(state, service)
-                                Page.ABOUT -> About(service) { title, message, url -> detail = Detail(title, message, url = url) }
                             }
                             Spacer(Modifier.height(12.dp))
                         }
@@ -740,43 +760,29 @@ class MainActivity : ComponentActivity() {
     // ------------------------------------------------------------------ 顶部与通用件
 
     @Composable
-    private fun TopBar(page: Page, onBack: () -> Unit, onSettings: () -> Unit) {
+    private fun TopBar(page: Page) {
         androidx.compose.foundation.layout.Row(
-            Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 8.dp, end = 12.dp),
+            Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 20.dp, end = 20.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (page == Page.HOME) {
-                Spacer(Modifier.width(12.dp))
                 Text(Brand.NAME, style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold, letterSpacing = (-0.2).sp)
                 Spacer(Modifier.width(10.dp))
                 Text("本田", style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.weight(1f))
-                IconButton(onClick = onSettings) {
-                    Icon(Icons.Outlined.Settings, "设置", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
             } else {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回",
-                        tint = MaterialTheme.colorScheme.primary)
-                }
-                Spacer(Modifier.width(2.dp))
                 Text(
                     when (page) {
-                        Page.INSTRUMENT -> "仪表"
-                        Page.LOCAL -> "本地车联"
-                        Page.SIM -> "模拟输出"
                         Page.SETTINGS -> "设置"
                         Page.LOGS -> "日志"
-                        Page.ABOUT -> "关于"
                         Page.HOME -> ""
                     },
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold,
                 )
-                Spacer(Modifier.weight(1f))
             }
+            Spacer(Modifier.weight(1f))
         }
     }
 
@@ -877,6 +883,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    @Composable
+    private fun Separator() {
+        HorizontalDivider(Modifier.padding(start = 20.dp, end = 20.dp),
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+    }
+
     // ------------------------------------------------------------------ 首页
 
     @Composable
@@ -884,9 +896,6 @@ class MainActivity : ComponentActivity() {
         service: ProjectionService,
         state: ProjectionState,
         fullscreen: () -> Unit,
-        openInstrument: () -> Unit,
-        openLocal: () -> Unit,
-        openSim: () -> Unit,
         onStart: () -> Unit,
         onGuide: () -> Unit,
         onScan: () -> Unit,
@@ -894,51 +903,16 @@ class MainActivity : ComponentActivity() {
     ) {
         Card {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                var sourceMenu by remember { mutableStateOf(false) }
-                var sourceLabel by remember { mutableStateOf(CarLifeSource.describe(this@MainActivity)) }
                 androidx.compose.foundation.layout.Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Box {
-                            androidx.compose.foundation.layout.Row(
-                                Modifier.clickable(enabled = !state.carLifeRunning) { sourceMenu = true },
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    CarLifeSource.primary(this@MainActivity)?.title ?: "选择车联来源",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                Icon(
-                                    Icons.AutoMirrored.Outlined.KeyboardArrowRight, null,
-                                    Modifier.padding(start = 2.dp).size(18.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            DropdownMenu(sourceMenu, { sourceMenu = false }) {
-                                DropdownMenuItem(text = { Text("自动（按手机品牌）") }, onClick = {
-                                    CarLifeSource.remember(this@MainActivity, null)
-                                    sourceLabel = CarLifeSource.describe(this@MainActivity)
-                                    sourceMenu = false
-                                })
-                                CarLifeSource.installed(this@MainActivity).forEach { component ->
-                                    DropdownMenuItem(text = { Text(component.title) }, onClick = {
-                                        CarLifeSource.remember(this@MainActivity, component)
-                                        sourceLabel = CarLifeSource.describe(this@MainActivity)
-                                        sourceMenu = false
-                                    })
-                                }
-                                if (!CarLifeSource.installedAny(this@MainActivity)) {
-                                    DropdownMenuItem(text = { Text("未安装任何车联 App") }, enabled = false, onClick = {})
-                                }
-                            }
-                        }
                         Text(
-                            if (state.carLifeRunning) {
-                                val running = CarLifeSource.primary(this@MainActivity)?.title ?: "车联"
-                                running + " · " + state.source
-                            } else {
-                                sourceLabel + " · 未启动"
-                            },
+                            CarLifeSource.primary(this@MainActivity)?.title ?: "选择车联来源",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            if (state.carLifeRunning) state.source
+                            else CarLifeSource.describe(this@MainActivity) + " · 未启动",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 2,
@@ -954,8 +928,7 @@ class MainActivity : ComponentActivity() {
                         Pill("运行中", MaterialTheme.colorScheme.primary)
                     }
                 }
-                // 首页按 CarLife 源画面比例直接铺满，不再套仪表画布的外框，
-                // 所以不会出现上下/左右黑边；仪表画布的检查放到「模拟输出」页。
+                // 按 CarLife 源画面比例直接铺满，不套仪表画布外框。
                 val videoRatio = state.width.toFloat() / state.height.coerceAtLeast(1)
                 Box(
                     Modifier.fillMaxWidth().aspectRatio(videoRatio)
@@ -1014,7 +987,7 @@ class MainActivity : ComponentActivity() {
                                         appendLine()
                                     }
                                     appendLine("本应用需要手机上有 CarLife 手机端（HU 侧协议才能对接）：")
-                                    appendLine("• OPPO / 一加：系统自带「Car+ 车联」")
+                                    appendLine("• OPPO / 一加：系统自带「智慧车载」（Car+ 车联）")
                                     appendLine("• 其它机型：安装「百度 CarLife」，打开后进入「车机互联」")
                                     appendLine()
                                     append("装好后回到本页，标题处会显示「自动 · 百度 CarLife」。")
@@ -1062,6 +1035,15 @@ class MainActivity : ComponentActivity() {
                     ) {
                         Text("打开 " + (source?.title ?: "车联 App") + "（自动打开失败时用）")
                     }
+                    TextButton(
+                        onClick = {
+                            openCarLife(this@MainActivity, service)
+                            service.startCarLife(withInstrument = false)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("只在本机预览（不连仪表）")
+                    }
                 } else if (!state.carLifeFirstFrame) {
                     TextButton(
                         onClick = {
@@ -1077,18 +1059,14 @@ class MainActivity : ComponentActivity() {
         }
 
         Card {
-            Item("本地车联（仅预览）", "不连仪表，只看手机车联画面") { openLocal() }
-            Separator()
-            Item("模拟输出（画布检查）", "缩放、黑边、安全区") { openSim() }
-        }
-
-        Card {
-            Item("仪表", if (state.connected) "已连接" else if (state.connecting) "连接中…" else "未连接") { openInstrument() }
+            Item("仪表", if (state.connected) "已连接" else if (state.connecting) "连接中…" else "未连接")
             if (!state.connected && !state.connecting) {
                 Separator()
                 Item("连接当前 Wi-Fi 上的仪表", "已加入仪表热点时点这里") { service.connectWifi() }
             }
             if (state.connected) {
+                Separator()
+                Item("断开仪表", null) { service.disconnect() }
                 Separator()
                 Item(
                     if (state.outputRunning) "停止投送" else "投送到仪表",
@@ -1101,271 +1079,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // ------------------------------------------------------------------ 仪表
-
-    @Composable
-    private fun Instrument(service: ProjectionService, state: ProjectionState) {
-        Card {
-            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                androidx.compose.foundation.layout.Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(HondaProfile.TITLE, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                        Text(state.learned.ifBlank { "尺寸自动跟随仪表" },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Pill(
-                        when {
-                            state.connected -> "已连接"
-                            state.connecting -> "连接中"
-                            else -> "未连接"
-                        },
-                        if (state.connected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Text(state.connection, style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (state.connected || state.connecting) {
-                    OutlinedButton(onClick = service::disconnect,
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
-                        shape = RoundedCornerShape(14.dp)) { Text("断开仪表") }
-                } else {
-                    Button(onClick = service::connectWifi,
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
-                        shape = RoundedCornerShape(14.dp)) { Text("连接当前 Wi-Fi 上的仪表") }
-                }
-            }
-        }
-
-        Card {
-            Item(
-                "输出分辨率（自动 = 车机要求）",
-                if (state.learned.isBlank()) "投送一次后确定" else "${state.dashWidth}×${state.dashHeight}",
-                enabled = !state.outputRunning,
-            ) {
-                val text = "${state.dashWidth}×${state.dashHeight}"
-                val clipboard = getSystemService(android.content.ClipboardManager::class.java)
-                clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("分辨率", text))
-                android.widget.Toast.makeText(
-                    this@MainActivity,
-                    "已复制 $text，填到 Car+ → 自定义分辨率",
-                    android.widget.Toast.LENGTH_LONG,
-                ).show()
-                service.record("车机分辨率 $text 已复制；请在 Car+ → 自定义分辨率 里填同一个值")
-            }
-            Separator()
-            Text(
-                "握手时会读到车机要求的画布尺寸，编码器就按这个尺寸建（H.264 帧尺寸 = 车机尺寸，无二次缩放外框）。" +
-                    "画面源的比例由 Car+ / 百度 CarLife 决定（实测 768×432），比例不一致时用「设置 → 画面填充」选择留黑边或裁切。",
-                Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Separator()
-            Item(
-                "画面链路",
-                "源 ${state.width}×${state.height} → 输出 ${state.dashWidth}×${state.dashHeight}",
-                enabled = false,
-            ) { }
-            val sizeText = "${state.dashWidth}×${state.dashHeight}"
-            val source = CarLifeSource.primary(this@MainActivity)
-            val carPlus = source?.id == CarPlusSender.id
-            var guide by remember { mutableStateOf(false) }
-            if (state.carLifeRunning && (state.width != state.dashWidth || state.height != state.dashHeight)) {
-                Separator()
-                Item("画面没铺满？", "按提示设置一次", onClick = { guide = true })
-            }
-            if (guide) {
-                AlertDialog(
-                    onDismissRequest = { guide = false },
-                    title = { Text(if (carPlus) "让 Car+ 按车机全屏输出" else "让车联 App 匹配车机比例") },
-                    text = {
-                        Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text(
-                                if (carPlus)
-                                    "1. 打开 Car+ → 自定义分辨率\n" +
-                                        "2. 填 $sizeText（点下面「复制分辨率」）\n" +
-                                        "3. 回本页：停止 → 重新启动\n\n" +
-                                        "设一次即可，Car+ 会记住。设好后「源画面」会变成 $sizeText，画面满屏无黑边、不变形。"
-                                else
-                                    "1. 打开 ${source?.title ?: "车联 App"} → 车机互联/无线连接\n" +
-                                        "2. 在它的显示设置里尽量选与 $sizeText 同比例的档位\n" +
-                                        "3. 回本页：停止 → 重新启动\n\n" +
-                                        "小米 CarWith / 荣耀车联 / vivo 智能车载 / 百度 CarLife 通常只有预设或跟随手机分辨率；" +
-                                        "比例差得多时用「设置 → 画面填充」选择留黑边或裁切。",
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                            Text(
-                                "当前：源画面 ${state.width}×${state.height} → 车机 $sizeText",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    },
-                    confirmButton = {
-                        TextButton(onClick = {
-                            val clipboard = getSystemService(android.content.ClipboardManager::class.java)
-                            clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("分辨率", sizeText))
-                            android.widget.Toast.makeText(this@MainActivity, "已复制 $sizeText", android.widget.Toast.LENGTH_SHORT).show()
-                            guide = false
-                        }) { Text("复制分辨率") }
-                    },
-                    dismissButton = {
-                        Row {
-                            TextButton(onClick = {
-                                openCarLife(this@MainActivity, service)
-                                guide = false
-                            }) { Text("打开 " + (source?.title ?: "车联 App")) }
-                            TextButton(onClick = { guide = false }) { Text("关闭") }
-                        }
-                    },
-                )
-            }
-            Separator()
-            Item("投送画面", if (state.outputRunning && !state.testPattern) "进行中" else null,
-                enabled = state.connected && state.carLifeRunning && !state.outputRunning) { service.startOutput(false) }
-            Separator()
-            Item("动态测试图", if (state.outputRunning && state.testPattern) "进行中" else null,
-                enabled = state.connected && !state.outputRunning) { service.startOutput(true) }
-
-            if (state.outputRunning) {
-                Separator()
-                Item("停止投屏", null) { service.pauseOutput() }
-            }
-            if (state.output != "投屏未开始") {
-                Separator()
-                Text(
-                    state.output,
-                    Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-
-        Text(
-            "先在系统 Wi-Fi 里加入仪表热点，再回来点连接；仪表上打开手机互联/投屏页面即可。" +
-                "想让画面铺满车机，请在车联 App 里把分辨率设成 " +
-                "${state.dashWidth}×${state.dashHeight}（Car+：自定义分辨率；百度 CarLife：设置 → 分辨率）。",
-            Modifier.padding(horizontal = 4.dp),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-
     // ------------------------------------------------------------------ 设置
-
-    @Composable
-    private fun LocalCarLife(service: ProjectionService, state: ProjectionState) {
-        Card {
-            Item("状态", if (state.carLifeRunning) "运行中" else "未启动")
-            Separator()
-            Item("CarLife 源", "${state.width}×${state.height}")
-            Separator()
-            if (!state.carLifeRunning) {
-                Item("启动本地车联", "不连仪表，只在本机预览") { service.startCarLife(withInstrument = false) }
-                Item("打开车联 App", CarLifeSource.primary(this@MainActivity)?.title ?: "车联") {
-                    openCarLife(this@MainActivity, service)
-                }
-            } else {
-                Item("停止本地车联", null) { service.stopCarLife() }
-            }
-        }
-        if (state.carLifeRunning) {
-            Card {
-                val ratio = state.width.toFloat() / state.height.coerceAtLeast(1)
-                Box(
-                    Modifier.fillMaxWidth().aspectRatio(ratio)
-                        .clip(RoundedCornerShape(12.dp)).background(UiColor(0xFF0B0D12)),
-                ) {
-                    AndroidView(modifier = Modifier.fillMaxSize(), factory = { PreviewView(it, service) })
-                }
-            }
-        }
-    }
-
-    @Composable
-    private fun Simulation(service: ProjectionService, state: ProjectionState) {
-        var scaleMenu by remember { mutableStateOf(false) }
-        Card {
-            Item("车机画布", "${state.dashWidth}×${state.dashHeight}")
-            Separator()
-            Item("CarLife 源", "${state.width}×${state.height}")
-            Separator()
-            Box {
-                Item(
-                    "适配方式",
-                    when (state.scale) {
-                        StreamProfile.Scale.CROP -> "铺满居中"
-                        StreamProfile.Scale.CROP_RIGHT -> "铺满偏右"
-                        StreamProfile.Scale.CROP_LEFT -> "铺满偏左"
-                        else -> "适应（留黑边）"
-                    },
-                    enabled = !state.outputRunning,
-                ) { scaleMenu = true }
-                DropdownMenu(scaleMenu, { scaleMenu = false }) {
-                    listOf(
-                        StreamProfile.Scale.FIT to "适应（留黑边）",
-                        StreamProfile.Scale.CROP to "铺满（居中裁）",
-                        StreamProfile.Scale.CROP_RIGHT to "铺满（偏右）",
-                        StreamProfile.Scale.CROP_LEFT to "铺满（偏左）",
-                    ).forEach { (scale, title) ->
-                        DropdownMenuItem(text = { Text(title) }, onClick = {
-                            service.selectScale(scale)
-                            scaleMenu = false
-                        })
-                    }
-                }
-            }
-            Separator()
-            if (!state.carLifeRunning) {
-                Item("启动本地车联", "先出画面再检查") { service.startCarLife(withInstrument = false) }
-            } else {
-                Item("停止本地车联", null) { service.stopCarLife() }
-            }
-        }
-        Card {
-            val frameRatio = state.dashWidth.toFloat() / state.dashHeight.coerceAtLeast(1)
-            val contentRatio = state.width.toFloat() / state.height.coerceAtLeast(1)
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val frameWidth = androidx.compose.ui.unit.min(maxWidth, 420.dp)
-                Box(
-                    Modifier.width(frameWidth).aspectRatio(frameRatio)
-                        .clip(RoundedCornerShape(12.dp)).background(UiColor.Black),
-                ) {
-                    if (state.carLifeRunning) {
-                        val fit = state.scale == StreamProfile.Scale.FIT
-                        val modifier = when {
-                            fit && contentRatio >= frameRatio -> Modifier.fillMaxWidth().aspectRatio(contentRatio)
-                            fit -> Modifier.fillMaxHeight().aspectRatio(contentRatio)
-                            contentRatio >= frameRatio -> Modifier.fillMaxHeight().aspectRatio(contentRatio)
-                            else -> Modifier.fillMaxWidth().aspectRatio(contentRatio)
-                        }
-                        AndroidView(modifier = modifier, factory = { PreviewView(it, service) })
-                    } else {
-                        Text(
-                            "启动本地车联后，在这里检查黑边、裁切和安全区",
-                            Modifier.align(Alignment.Center).padding(20.dp),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = UiColor.White.copy(alpha = 0.5f),
-                            textAlign = TextAlign.Center,
-                        )
-                    }
-                    Canvas(Modifier.fillMaxSize()) {
-                        val insetX = size.width * 0.05f
-                        val insetY = size.height * 0.05f
-                        drawRect(
-                            color = UiColor.White.copy(alpha = 0.35f),
-                            topLeft = Offset(insetX, insetY),
-                            size = Size(size.width - insetX * 2, size.height - insetY * 2),
-                            style = Stroke(width = 2f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f))),
-                        )
-                    }
-                }
-            }
-        }
-    }
 
     @Composable
     private fun Settings(
@@ -1380,31 +1094,13 @@ class MainActivity : ComponentActivity() {
         onAutomatic: (Boolean) -> Unit,
         onAccelerated: (Boolean) -> Unit,
         service: ProjectionService?,
-        onLogs: () -> Unit,
-        onAbout: () -> Unit,
         onCheck: () -> Unit,
         checking: Boolean,
         ports: String,
         probing: Boolean,
         onShow: (String, String, String?) -> Unit,
     ) {
-        var tab by rememberSaveable { mutableStateOf(0) }
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            listOf("连接", "画面", "后台", "诊断", "实验", "关于").forEachIndexed { index, title ->
-                TextButton(onClick = { tab = index }) {
-                    Text(
-                        title,
-                        color = if (tab == index) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        }
-        if (tab == 0) {
-        Section("车联")
+        Section("连接")
         Card {
             var sourceMenu by remember { mutableStateOf(false) }
             var sourceLabel by remember { mutableStateOf(CarLifeSource.describe(this@MainActivity)) }
@@ -1438,7 +1134,6 @@ class MainActivity : ComponentActivity() {
             Item("连接说明", CarLifeSource.primary(this@MainActivity)?.title ?: "按手机品牌") { onGuide() }
         }
 
-        Section("仪表")
         Card {
             var ipEdit by remember { mutableStateOf<String?>(null) }
             Item("仪表 IP", if (state.dashIp.isBlank()) "自动（网关）" else state.dashIp) {
@@ -1477,17 +1172,6 @@ class MainActivity : ComponentActivity() {
                 )
             }
             Separator()
-            var savedSsid by remember(state.connection) { mutableStateOf(settingsSsid()) }
-            Item("上次扫码热点", savedSsid.ifBlank { "无" }, enabled = savedSsid.isNotBlank()) {
-                getSharedPreferences("projection", MODE_PRIVATE).edit().remove("dash_ssid").apply()
-                savedSsid = ""
-            }
-        }
-
-        }
-        if (tab == 1) {
-        Section("画面")
-        Card {
             Item(
                 "探测车机尺寸",
                 state.dashProbeResult.ifBlank { "不知道 CarLife 填多少时点一次" },
@@ -1495,29 +1179,17 @@ class MainActivity : ComponentActivity() {
             ) { service?.probeDashboardSize() }
         }
 
+        Section("画面")
         Card {
-            var expanded by remember { mutableStateOf(false) }
-            Box {
-                Item("帧率", "${state.fps} FPS", enabled = idle) { expanded = true }
-                DropdownMenu(expanded, { expanded = false }) {
-                    listOf(20, 25, 30).forEach { fps ->
-                        DropdownMenuItem(text = { Text("$fps FPS") }, onClick = {
-                            service?.selectFps(fps)
-                            expanded = false
-                        })
-                    }
-                }
-            }
-            Separator()
             var scaleMenu by remember { mutableStateOf(false) }
             Box {
                 Item(
-                    "画面适配",
+                    "适配方式",
                     when (state.scale) {
                         StreamProfile.Scale.CROP -> "铺满居中"
                         StreamProfile.Scale.CROP_RIGHT -> "铺满偏右"
                         StreamProfile.Scale.CROP_LEFT -> "铺满偏左"
-                        else -> "适应"
+                        else -> "适应（留黑边）"
                     },
                     enabled = !state.outputRunning,
                 ) { scaleMenu = true }
@@ -1535,12 +1207,21 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+            Separator()
+            Item("CarLife 源", "${state.width}×${state.height}")
+            Separator()
+            Item("仪表画布", "${state.dashWidth}×${state.dashHeight}")
         }
 
-        }
-        if (tab == 2) {
-        Section("稳定性")
+        Section("投屏")
         Card {
+            if (state.connected) {
+                Item("断开仪表", null) { service?.disconnect() }
+                Separator()
+            } else {
+                Item("连接当前 Wi-Fi 上的仪表", "已加入仪表热点时点这里") { service?.connectWifi() }
+                Separator()
+            }
             Item(
                 "省电策略",
                 "设为无限制",
@@ -1558,56 +1239,11 @@ class MainActivity : ComponentActivity() {
                 },
             )
             Separator()
-            Text(
-                "手机若把本应用加入省电限制，熄屏或后台时会回收 Wi-Fi，表现为投屏突然中断。"
-                    + "建议这里点一次并在系统里选「无限制」，同时关闭「智能切换移动数据 / WLAN 助理」。",
-                Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-
-        }
-        if (tab == 3) {
-        Section("诊断")
-        Card {
-            Item("导出日志", "文本文件", enabled = service != null) { service?.exportDiagnostics() }
-            Separator()
-            Item("查看日志", state.logs.size.toString() + " 条") { onLogs() }
-            Separator()
-            Item("清除学习尺寸", state.learned.ifBlank { "暂无" }, enabled = service != null) { service?.clearLearned() }
-            Separator()
-            Item("车联诊断", if (probing) "探测中…" else ports, enabled = !probing) { onDiagnose() }
-        }
-
-        }
-        if (tab == 4) {
-        Section("实验")
-        Card {
-            var engineMenu by remember { mutableStateOf(false) }
-            Box {
-                Item(
-                    "CarLife 引擎",
-                    if (state.carLifeEngine == "carone") "CarOne（实验）" else "兼容（默认）",
-                    enabled = idle,
-                ) { engineMenu = true }
-                DropdownMenu(engineMenu, { engineMenu = false }) {
-                    DropdownMenuItem(text = { Text("兼容（默认）") }, onClick = {
-                        service?.selectCarLifeEngine("legacy")
-                        engineMenu = false
-                    })
-                    DropdownMenuItem(text = { Text("CarOne（实验）") }, onClick = {
-                        service?.selectCarLifeEngine("carone")
-                        engineMenu = false
-                    })
-                }
+            Item("清除学习尺寸", state.learned.ifBlank { "暂无" }, enabled = service != null) {
+                service?.clearLearned()
             }
-            Separator()
-            Item("选择车联页面…", "自动打开不对时逐个试") { onPickActivity() }
         }
 
-        }
-        if (tab == 5) {
         Section("更新")
         Card {
             Item("自动检查更新", trailing = { Switch(automatic, onCheckedChange = onAutomatic) })
@@ -1621,9 +1257,22 @@ class MainActivity : ComponentActivity() {
             Item(if (checking) "正在检查…" else "检查更新", enabled = !checking) { onCheck() }
         }
 
+        Section("诊断")
+        Card {
+            Item("车联诊断", if (probing) "探测中…" else ports, enabled = !probing) { onDiagnose() }
+            Separator()
+            Item("选择车联页面…", "自动打开不对时逐个试") { onPickActivity() }
+        }
+
         Section("关于")
         Card {
-            Item("版本", BuildConfig.VERSION_NAME) { onAbout() }
+            Item("版本", BuildConfig.VERSION_NAME) {
+                onShow(
+                    "关于 " + Brand.NAME,
+                    "${Brand.NAME} · 基于 CarWithin 修改 · AGPL-3.0\n本田仪表投屏，需要手机端有 CarLife 内核的车联 App。",
+                    null,
+                )
+            }
             Separator()
             Item("GitHub 项目", "打开") { open(AndroidUpdates.REPO) }
             Separator()
@@ -1636,7 +1285,6 @@ class MainActivity : ComponentActivity() {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        }
     }
 
     // ------------------------------------------------------------------ 日志
@@ -1662,49 +1310,6 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-    }
-
-    // ------------------------------------------------------------------ 关于
-
-    @Composable
-    private fun About(service: ProjectionService?, show: (String, String, String?) -> Unit) {
-        Card {
-            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                androidx.compose.foundation.layout.Row(verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Image(painterResource(R.drawable.brand_mark), null,
-                        Modifier.size(52.dp).clip(RoundedCornerShape(14.dp)))
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(Brand.NAME, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Text("${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}）",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-                Text("在安卓手机上运行本机 CarLife，把画面投送到本田仪表，并支持仪表触摸回传。",
-                    style = MaterialTheme.typography.bodyMedium)
-            }
-        }
-        Card {
-            Item("抖音", Brand.DOUYIN_NAME) { openDouyin() }
-            Separator()
-            Item("上游项目", "CarWithin") { open(Brand.UPSTREAM) }
-            Separator()
-            Item("第三方许可", null) {
-                val text = runCatching {
-                    assets.open("licenses/CarNine-NOTICE.txt").bufferedReader().use { it.readText() }
-                }.getOrDefault("许可文件缺失")
-                show("第三方许可", text, "https://github.com/xiaolu5hao/CarNine-Ninebot/blob/main/LICENSE")
-            }
-        }
-        Text("Copyright © 2026 HondaDash · AGPL-3.0", Modifier.padding(horizontal = 4.dp),
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-
-    @Composable
-    private fun Separator() {
-        HorizontalDivider(Modifier.padding(start = 20.dp, end = 20.dp),
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
     }
 
     // ------------------------------------------------------------------ 动作

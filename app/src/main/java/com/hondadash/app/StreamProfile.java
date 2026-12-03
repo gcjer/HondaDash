@@ -15,11 +15,11 @@ public record StreamProfile(int width, int height, int fps, int bitrate, int cap
 
     /**
      * 本田仪表：**尺寸完全自适应**——回包尺寸始终等于仪表上报的尺寸（偶数对齐），
-     * 不做任何机型专属硬上限。这里的 480×640 只是首次连接前预览框的兜底比例；
-     * 出画后并把实际尺寸记下来（{@link LearnedSizes}），下次启动直接用真实比例显示。
+     * 不做任何机型专属硬上限。这里的 768×432 只是 CarLife 默认占位，不是「本田统一尺寸」；
+     * 出画后把实际尺寸记下来（{@link LearnedSizes}），下次启动直接用真实尺寸/比例。
      */
     public static StreamProfile honda() {
-        return new StreamProfile(480, 640, 30, 3_000_000, 0, 0, Scale.FIT);
+        return new StreamProfile(768, 432, 30, 3_000_000, 0, 0, Scale.FIT);
     }
 
     public StreamProfile {

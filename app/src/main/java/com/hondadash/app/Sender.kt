@@ -381,17 +381,17 @@ internal object VivoSender : Sender {
     }
 }
 
-/** OPPO / 一加 / realme 的 Car+ 车联。 */
+/** OPPO / 一加 / realme 的智慧车载（Car+ 车联）。 */
 internal object CarPlusSender : Sender {
     override val id = "carplus"
-    override val title = "OPPO Car+"
+    override val title = "OPPO 智慧车载（Car+）"
     override val packages = listOf(
         "com.oplus.ocar", "com.coloros.ocar", "com.oppo.ocar", "com.oplus.car",
         "com.heytap.carplus", "com.oplus.carplus", "com.coloros.ocs.carlink",
         "com.oplus.ocs.carlink", "com.heytap.opluscarlink", "com.oplus.carwith",
     )
     override val brandKeys = listOf("oppo", "oneplus", "realme", "oplus")
-    override val hint = "在 Car+ 里连接，并把自定义分辨率设成仪表尺寸"
+    override val hint = "在智慧车载（Car+）里连接，并把自定义分辨率设成仪表尺寸"
 
     // OnePlus/OPPO 实测：`CarlifeActivity` 会启动 CarLife 内核（端口 7/7）但不一定显示界面；
     // `DriveModeActivity` 是 Car+ 的驾驶模式主页。两个都拉一次：前者起引擎，后者给可见界面。
@@ -429,7 +429,7 @@ internal object CarPlusSender : Sender {
             }
             if (Launch.best(context, pkg, size, log)) return true
         }
-        log("[SENDER] 没有可启动的 Car+ 车联")
+        log("[SENDER] 没有可启动的智慧车载（Car+）")
         return false
     }
 }

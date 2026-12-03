@@ -38,7 +38,7 @@ internal object VendorGuides {
             openSettings = true,
         )
         VivoSender.id -> VendorGuide(
-            "vivo 智能车载怎么连",
+            "vivo / iQOO 智能车载（Jovi InCar）怎么连",
             listOf(
                 "先连车机蓝牙",
                 "打开 Jovi InCar，选「百度 CarLife+ Wi-Fi Direct」",
@@ -48,17 +48,17 @@ internal object VendorGuides {
             openSettings = true,
         )
         CarPlusSender.id -> VendorGuide(
-            "OPPO Car+ 怎么连",
+            "OPPO / 一加 / realme 智慧车载（Car+）怎么连",
             listOf(
-                "打开 Car+ 车联",
+                "打开「智慧车载」（Car+ 车联）",
                 "连接车辆 → 选「无线连接」",
-                "在 Car+ 的自定义分辨率里填「探测车机尺寸」读到的值",
+                "在智慧车载（Car+）的自定义分辨率里填「探测车机尺寸」读到的值",
             ),
-            "如果提示重复会话，先在 Car+ 里「断开」再点一次连接。",
+            "如果提示重复会话，先在智慧车载（Car+）里「断开」再点一次连接。",
             openSettings = true,
         )
         CarLifeSender.id -> VendorGuide(
-            "百度 CarLife 怎么连",
+            "百度 CarLife / CarLife+ 怎么连",
             listOf(
                 "打开百度 CarLife / CarLife+",
                 "进入「车机互联」或「无线连接」",
@@ -69,7 +69,7 @@ internal object VendorGuides {
         else -> VendorGuide(
             "怎么连接",
             listOf(
-                "在手机上打开车联 App（OPPO Car+ / 小米 CarWith / 荣耀车联 / vivo 智能车载 / 百度 CarLife）",
+                "在手机上打开车联 App（OPPO/一加/realme 智慧车载（Car+）、小米 CarWith、vivo/iQOO 智能车载（Jovi InCar）、荣耀车联、百度 CarLife+）",
                 "进入「无线连接」或「车机互联」",
                 "保持在该页面，HondaDash 会自动探测 7 个端口",
             ),

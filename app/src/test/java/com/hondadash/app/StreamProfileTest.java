@@ -12,8 +12,8 @@ public class StreamProfileTest {
     @Test public void hondaPresetIsFullyAdaptive() {
         StreamProfile honda = StreamProfile.honda();
         // 兜底画布只用于首次连接前的预览比例；没有尺寸上限，回包尺寸完全跟随仪表
-        assertEquals(480, honda.width());
-        assertEquals(640, honda.height());
+        assertEquals(768, honda.width());
+        assertEquals(432, honda.height());
         assertEquals(0, honda.capWidth());
         assertEquals(0, honda.capHeight());
         assertEquals(30, honda.fps());
@@ -23,11 +23,11 @@ public class StreamProfileTest {
 
     @Test public void fitLetterboxesAndKeepsAspect() {
         float[] rect = StreamProfile.honda().rect(848, 480);
-        // 848×480 横屏放进 480×640 兜底画布：宽度铺满、上下各留一条黑边
-        assertEquals(0f, rect[0], 0.01f);
-        assertEquals(480f, rect[2], 0.01f);
-        assertEquals(271.7f, rect[3] - rect[1], 1f);
-        assertEquals((640f - (rect[3] - rect[1])) / 2, rect[1], 1f);
+        // 848×480 横屏放进 768×432 兜底画布：高度铺满、左右各留一点边
+        assertEquals((768f - 432f * 848f / 480f) / 2f, rect[0], 0.01f);
+        assertEquals(432f * 848f / 480f, rect[2] - rect[0], 0.01f);
+        assertEquals(432f, rect[3] - rect[1], 0.01f);
+        assertEquals(0f, rect[1], 0.01f);
     }
 
     @Test public void cropRightKeepsTheRightSideOfTheSource() {

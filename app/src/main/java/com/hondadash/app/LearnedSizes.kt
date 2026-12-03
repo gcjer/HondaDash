@@ -12,7 +12,7 @@ internal object LearnedSizes {
 
     data class Learned(val huid: String, val name: String, val width: Int, val height: Int, val at: Long)
 
-    /** 记录格式：宽x高，例如 480x624。 */
+    /** 记录格式：宽x高，例如 480x638（按车型变化）。 */
     fun format(width: Int, height: Int) = "${width}x$height"
 
     /** 解析并校验：偶数、64–1920；任何不合规都返回 null（宁可不学，也不学坏）。 */
