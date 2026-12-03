@@ -93,6 +93,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Color as UiColor
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -166,7 +167,7 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    private enum class Page { HOME, SETTINGS, LOGS }
+    private enum class Page { HOME, SETTINGS, LOGS, DONATE }
 
     private data class Installing(
         val update: AndroidUpdates.Update,
@@ -387,6 +388,7 @@ class MainActivity : ComponentActivity() {
 
         fun parent(target: Page): Page? = when (target) {
             Page.HOME -> null
+            Page.DONATE -> Page.SETTINGS
             else -> Page.HOME
         }
         fun back() {
@@ -426,31 +428,33 @@ class MainActivity : ComponentActivity() {
             Scaffold(
                 containerColor = MaterialTheme.colorScheme.background,
                 bottomBar = {
-                    NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                        NavigationBarItem(
-                            selected = page == Page.HOME,
-                            onClick = { page = Page.HOME },
-                            icon = { Icon(Icons.Outlined.Home, null) },
-                            label = { Text("连接") },
-                        )
-                        NavigationBarItem(
-                            selected = page == Page.SETTINGS,
-                            onClick = { page = Page.SETTINGS },
-                            icon = { Icon(Icons.Outlined.Settings, null) },
-                            label = { Text("设置") },
-                        )
-                        NavigationBarItem(
-                            selected = page == Page.LOGS,
-                            onClick = { page = Page.LOGS },
-                            icon = { Icon(Icons.Outlined.Menu, null) },
-                            label = { Text("日志") },
-                        )
+                    if (page != Page.DONATE) {
+                        NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                            NavigationBarItem(
+                                selected = page == Page.HOME,
+                                onClick = { page = Page.HOME },
+                                icon = { Icon(Icons.Outlined.Home, null) },
+                                label = { Text("连接") },
+                            )
+                            NavigationBarItem(
+                                selected = page == Page.SETTINGS,
+                                onClick = { page = Page.SETTINGS },
+                                icon = { Icon(Icons.Outlined.Settings, null) },
+                                label = { Text("设置") },
+                            )
+                            NavigationBarItem(
+                                selected = page == Page.LOGS,
+                                onClick = { page = Page.LOGS },
+                                icon = { Icon(Icons.Outlined.Menu, null) },
+                                label = { Text("日志") },
+                            )
+                        }
                     }
                 },
             ) { padding ->
                 // 注意：Scaffold 的 padding 已包含状态栏 inset，这里不能再 statusBarsPadding()，否则顶部空一大块
                 Column(Modifier.fillMaxSize().padding(padding)) {
-                    TopBar(page)
+                    TopBar(page, onBack = { page = Page.SETTINGS })
                     AnimatedContent(
                         targetState = page,
                         modifier = Modifier.fillMaxSize(),
@@ -491,6 +495,7 @@ class MainActivity : ComponentActivity() {
                                     onGuide = {
                                         guide = VendorGuides.forSender(CarLifeSource.primary(this@MainActivity))
                                     },
+                                    onDonate = { page = Page.DONATE },
                                     onAutomatic = {
                                         automatic = it
                                         getSharedPreferences("android_updates", MODE_PRIVATE).edit()
@@ -506,6 +511,7 @@ class MainActivity : ComponentActivity() {
                                     onShow = { title, message, url -> detail = Detail(title, message, url = url) },
                                 )
                                 Page.LOGS -> Logs(state, service)
+                                Page.DONATE -> Donation()
                             }
                             Spacer(Modifier.height(12.dp))
                         }
@@ -760,22 +766,33 @@ class MainActivity : ComponentActivity() {
     // ------------------------------------------------------------------ 顶部与通用件
 
     @Composable
-    private fun TopBar(page: Page) {
+    private fun TopBar(page: Page, onBack: () -> Unit) {
         androidx.compose.foundation.layout.Row(
-            Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 20.dp, end = 20.dp),
+            Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 8.dp, end = 20.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (page == Page.HOME) {
+                Spacer(Modifier.width(12.dp))
                 Text(Brand.NAME, style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold, letterSpacing = (-0.2).sp)
                 Spacer(Modifier.width(10.dp))
                 Text("本田", style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
             } else {
+                if (page == Page.DONATE) {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回",
+                            tint = MaterialTheme.colorScheme.primary)
+                    }
+                    Spacer(Modifier.width(2.dp))
+                } else {
+                    Spacer(Modifier.width(12.dp))
+                }
                 Text(
                     when (page) {
                         Page.SETTINGS -> "设置"
                         Page.LOGS -> "日志"
+                        Page.DONATE -> "捐赠"
                         Page.HOME -> ""
                     },
                     style = MaterialTheme.typography.titleLarge,
@@ -1100,6 +1117,7 @@ class MainActivity : ComponentActivity() {
         onPickActivity: () -> Unit,
         onDiagnose: () -> Unit,
         onGuide: () -> Unit,
+        onDonate: () -> Unit,
         onAutomatic: (Boolean) -> Unit,
         onAccelerated: (Boolean) -> Unit,
         service: ProjectionService?,
@@ -1311,6 +1329,8 @@ class MainActivity : ComponentActivity() {
                 )
             }
             Separator()
+            Item("捐赠支持开发", "请作者喝杯咖啡") { onDonate() }
+            Separator()
             Item("GitHub 项目", "打开") { open(AndroidUpdates.REPO) }
             Separator()
             Item("抖音", Brand.DOUYIN_NAME) { openDouyin() }
@@ -1322,6 +1342,66 @@ class MainActivity : ComponentActivity() {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+
+    // ------------------------------------------------------------------ 捐赠
+
+    @Composable
+    private fun Donation() {
+        Card {
+            Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("请作者喝杯咖啡", style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold)
+                Text(
+                    "HondaDash 一直免费、无广告。如果它帮你省了时间，欢迎自愿支持一下；" +
+                        "捐赠不会解锁额外功能，也不影响后续更新。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        DonationCard(
+            title = "支付宝",
+            note = "推荐 · 支持信用卡 / 花呗",
+            image = R.drawable.donation_alipay,
+            ratio = 700f / 710f,
+        )
+        DonationCard(
+            title = "微信支付",
+            note = "扫码请作者喝杯咖啡",
+            image = R.drawable.donation_wechat,
+            ratio = 500f / 660f,
+        )
+
+        Text(
+            "二维码只用于捐赠，不会获取任何支付信息。长按图片保存，或截图后用支付宝 / 微信扫一扫。",
+            Modifier.padding(horizontal = 4.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+
+    @Composable
+    private fun DonationCard(title: String, note: String, image: Int, ratio: Float) {
+        Card {
+            Column(
+                Modifier.fillMaxWidth().padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(note, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Image(
+                    painterResource(image),
+                    contentDescription = title + " 捐赠二维码",
+                    modifier = Modifier.fillMaxWidth(0.78f).aspectRatio(ratio)
+                        .clip(RoundedCornerShape(16.dp)),
+                    contentScale = ContentScale.Fit,
+                )
+            }
+        }
     }
 
     // ------------------------------------------------------------------ 日志
