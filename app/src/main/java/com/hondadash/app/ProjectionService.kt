@@ -385,11 +385,15 @@ class ProjectionService : Service() {
     internal fun startCarLife(withInstrument: Boolean = false) {
         if (source != null) return
         keepRunning()
-        // 不在 App 里做「自适应/固定源分辨率」：统一向 CarLife 报它的默认画布，
-        // 分辨率由用户在 CarLife / Car+ 自己的设置里改；仪表侧仍按 PXC 协商结果输出。
-        val canvasWidth = CARLIFE_DEFAULT_WIDTH
-        val canvasHeight = CARLIFE_DEFAULT_HEIGHT
-        record("向画面源发送端申请画布 ${canvasWidth}×${canvasHeight}（CarLife 默认；分辨率请在 CarLife / Car+ 设置里改）")
+        // 优先按上次学到的车机尺寸申请源画布，减少手机端解码/缩放压力；
+        // 没学过时仍用 CarLife 默认，分辨率最终由车联 App 决定。
+        val remembered = LearnedSizes.lookup(this)
+        val canvasWidth = remembered?.width ?: CARLIFE_DEFAULT_WIDTH
+        val canvasHeight = remembered?.height ?: CARLIFE_DEFAULT_HEIGHT
+        record(
+            "向画面源发送端申请画布 ${canvasWidth}×${canvasHeight}" +
+                if (remembered != null) "（按已学习的车机尺寸）" else "（CarLife 默认；连过仪表后按真实尺寸申请）",
+        )
         val session: CarLifeEngine = if (state.value.carLifeEngine == "carone") {
             CarOneSession(canvasWidth, canvasHeight, state.value.fps)
         } else {
