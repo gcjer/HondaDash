@@ -468,7 +468,7 @@ class ProjectionService : Service() {
         var failed: String? = null
         session = InstrumentOutput(
             this, target, profileFor(), preview,
-            displayArea = state.value.outputArea,
+            displayArea = { state.value.outputArea },
             onStatus = { status ->
                 main.post {
                     if (output === session) mutableState.update { it.copy(output = status) }
@@ -580,21 +580,13 @@ class ProjectionService : Service() {
         val height = session.canvasHeight
         if (!session.hasPicture || width <= 0 || height <= 0) return false
         val current = state.value
-        val area = current.outputArea.bounded(current.dashWidth, current.dashHeight)
-        val dashWidth = current.dashWidth.coerceAtLeast(area.left + area.right + 1)
-        val dashHeight = current.dashHeight.coerceAtLeast(area.top + area.bottom + 1)
-        val usableWidth = dashWidth - area.left - area.right
-        val usableHeight = dashHeight - area.top - area.bottom
-        val screenX = x * dashWidth
-        val screenY = y * dashHeight
-        if (screenX < area.left || screenX > dashWidth - area.right ||
-            screenY < area.top || screenY > dashHeight - area.bottom
-        ) {
-            return false
-        }
-        val nx = ((screenX - area.left) / usableWidth).coerceIn(0f, 1f)
-        val ny = ((screenY - area.top) / usableHeight).coerceIn(0f, 1f)
-        return session.touch(action, (nx * width).toInt(), (ny * height).toInt())
+        val mapped = OutputGeometry.mapTouch(
+            x, y,
+            current.dashWidth, current.dashHeight,
+            width, height,
+            current.scale, current.outputArea,
+        ) ?: return false
+        return session.touch(action, mapped.first, mapped.second)
     }
 
     internal fun record(message: String) {

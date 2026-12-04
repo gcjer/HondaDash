@@ -33,7 +33,10 @@ internal class VideoPreview {
         serial++
     }
 
-    fun source(profile: StreamProfile, displayArea: OutputDisplayArea = OutputDisplayArea()): MirrorSession.FrameSource = object : MirrorSession.FrameSource {
+    fun source(
+        profile: StreamProfile,
+        displayArea: () -> OutputDisplayArea = { OutputDisplayArea() },
+    ): MirrorSession.FrameSource = object : MirrorSession.FrameSource {
         private var drawn = -1L
         private var fresh = false
         private val area = RectF()
@@ -49,16 +52,14 @@ internal class VideoPreview {
         override fun draw(canvas: Canvas, paint: Paint, frame: Int): Boolean = synchronized(this@VideoPreview) {
             val picture = bitmap ?: return@synchronized false
             if (drawn != serial) {
-                val margin = displayArea.bounded(canvas.width, canvas.height)
-                val usableWidth = canvas.width - margin.left - margin.right
-                val usableHeight = canvas.height - margin.top - margin.bottom
-                val bounds = canvasProfile.rect(
-                    picture.width, picture.height, usableWidth, usableHeight,
+                val currentArea = displayArea()
+                val margin = currentArea.bounded(canvas.width, canvas.height)
+                val content = OutputGeometry.contentRect(
+                    canvas.width, canvas.height, picture.width, picture.height,
+                    canvasProfile.scale(), currentArea,
                 )
-                area.set(
-                    margin.left + bounds[0], margin.top + bounds[1],
-                    margin.left + bounds[2], margin.top + bounds[3],
-                )
+                if (content == null) return@synchronized false
+                area.set(content.left, content.top, content.right, content.bottom)
                 canvas.drawColor(Color.BLACK)
                 canvas.save()
                 canvas.clipRect(
@@ -87,7 +88,7 @@ internal class InstrumentOutput(
     route: Route,
     profile: StreamProfile,
     preview: VideoPreview?,
-    displayArea: OutputDisplayArea = OutputDisplayArea(),
+    displayArea: () -> OutputDisplayArea = { OutputDisplayArea() },
     onStatus: (String) -> Unit,
     onLog: (String) -> Unit,
     onFinished: () -> Unit,

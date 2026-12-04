@@ -139,7 +139,7 @@ class ScanActivity : ComponentActivity() {
         applyStatusBarInset(topBar, 6)
 
         val hint = TextView(this).apply {
-            text = "将二维码放入框内，即可自动识别；也可以点右上角「相册」"
+            text = "将二维码放入框内，即可识别 Wi-Fi 信息；也可以点右上角「相册」"
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             gravity = Gravity.CENTER

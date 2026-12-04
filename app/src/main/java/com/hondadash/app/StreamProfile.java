@@ -56,6 +56,11 @@ public record StreamProfile(int width, int height, int fps, int bitrate, int cap
 
     /** 在指定可用画布（扣除仪表显示区域留白后）中的位置。 */
     public float[] rect(int sourceWidth, int sourceHeight, int canvasWidth, int canvasHeight) {
+        return rectFor(scale, sourceWidth, sourceHeight, canvasWidth, canvasHeight);
+    }
+
+    /** 纯函数版本：绘制和触摸共用，避免两套 FIT/CROP 算法。 */
+    public static float[] rectFor(Scale scale, int sourceWidth, int sourceHeight, int canvasWidth, int canvasHeight) {
         if (sourceWidth <= 0 || sourceHeight <= 0) throw new IllegalArgumentException("源尺寸无效");
         if (canvasWidth <= 0 || canvasHeight <= 0) throw new IllegalArgumentException("画布尺寸无效");
         if (scale == Scale.STRETCH) return new float[]{0, 0, canvasWidth, canvasHeight};

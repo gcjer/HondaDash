@@ -52,11 +52,11 @@ internal object WifiConnector {
         onFailure: (String) -> Unit,
     ): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            onFailure("Android 10 以下不能扫码直连：请先在系统 Wi-Fi 里加入 " + wifi.ssid)
+            onFailure("扫码只读取 Wi-Fi 信息，请到系统 Wi-Fi 手动加入 " + wifi.ssid)
             return false
         }
         if (wifi.auth == "WEP") {
-            onFailure("系统 API 不支持用二维码连 WEP 热点：请在系统 Wi-Fi 里手动加入 " + wifi.ssid)
+            onFailure("WEP 热点无法自动连接，请到系统 Wi-Fi 手动加入 " + wifi.ssid)
             return false
         }
         if (!wifi.isOpen && wifi.password.length !in 8..63) {

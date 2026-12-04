@@ -269,7 +269,7 @@ class MainActivity : ComponentActivity() {
             if (!WifiConnector.hasPermission(this@MainActivity)) {
                 val permission = WifiConnector.requiredPermission()
                 if (permission == null) {
-                    qrError = "Android 10 以下不能扫码直连，请先在系统 Wi-Fi 里加入 " + wifi.ssid
+                    qrError = "Android 10 以下不能自动连接，请到系统 Wi-Fi 手动加入 " + wifi.ssid
                 } else {
                     pendingWifi = wifi
                     wifiPermission.launch(permission)
@@ -626,7 +626,7 @@ class MainActivity : ComponentActivity() {
         qr?.let { wifi ->
             AlertDialog(
                 onDismissRequest = { qr = null },
-                title = { Text("连接仪表 Wi-Fi") },
+                title = { Text("仪表 Wi-Fi 信息") },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(wifi.ssid, fontWeight = FontWeight.SemiBold)
@@ -645,7 +645,7 @@ class MainActivity : ComponentActivity() {
                             ) { Text("复制密码") }
                         }
                         Text(
-                            "如果手机没有自动连上，打开系统 Wi-Fi，手动选择上面的 SSID 并输入密码。",
+                            "扫码只读取 Wi-Fi 信息，不保证自动连上。打开系统 Wi-Fi，手动选择上面的 SSID 并输入密码。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -665,7 +665,7 @@ class MainActivity : ComponentActivity() {
                     TextButton(onClick = {
                         qr = null
                         connectQr(wifi)
-                    }) { Text("连接 Wi-Fi") }
+                    }) { Text("尝试自动连接") }
                 },
                 dismissButton = { TextButton(onClick = { qr = null }) { Text("取消") } },
             )
@@ -1033,7 +1033,7 @@ class MainActivity : ComponentActivity() {
                 }
                 if (!state.carLifeRunning) {
                     Text(
-                        "默认把当前 Wi-Fi 当作仪表；要换仪表就扫码连接它的热点。",
+                        "默认把当前 Wi-Fi 当作仪表；要换仪表就扫码查看它的 Wi-Fi 信息。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1055,7 +1055,7 @@ class MainActivity : ComponentActivity() {
                             modifier = Modifier.weight(1f).height(48.dp),
                             shape = RoundedCornerShape(14.dp),
                         ) {
-                            Text("扫码连 Wi-Fi")
+                            Text("扫码看 Wi-Fi")
                         }
                         OutlinedButton(
                             onClick = { openCarLife(this@MainActivity, service) },
@@ -1146,8 +1146,8 @@ class MainActivity : ComponentActivity() {
             }
             Separator()
             Item(
-                "扫码连接仪表 Wi-Fi",
-                "只连 Wi-Fi，不启动投屏；连上后回首页点「启动」",
+                "扫码查看仪表 Wi-Fi",
+                "只读取 SSID 和密码，不保证自动连接；可复制密码到系统 Wi-Fi 手动连接",
                 enabled = idle,
             ) { onScan() }
             Separator()
