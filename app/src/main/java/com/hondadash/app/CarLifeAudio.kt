@@ -40,7 +40,14 @@ internal class CarLifeAudio(context: Context, private val log: (String) -> Unit)
         // Channel identity wins: malformed ids cannot change the other channel's format.
         val channel = if (isTts) tts else media
         when (messageId) {
-            if (isTts) TTS_INIT else MEDIA_INIT -> channel.configure(CarLifeAudioFormat.parse(body))
+            if (isTts) TTS_INIT else MEDIA_INIT -> {
+                val format = CarLifeAudioFormat.parse(body)
+                if (format == null) {
+                    log("CarLife 音频初始化无效：通道=${if (isTts) "TTS" else "MEDIA"} 长度=${body.size} 前缀=" +
+                        body.take(24).joinToString("") { "%02x".format(it.toInt() and 255) })
+                }
+                channel.configure(format)
+            }
             if (isTts) TTS_PCM else MEDIA_PCM -> channel.offer(body, false)
             if (isTts) TTS_AAC else MEDIA_AAC -> channel.offer(body, true)
             if (isTts) TTS_STOP else MEDIA_STOP -> channel.stop()
@@ -376,6 +383,7 @@ internal class CarLifeAudio(context: Context, private val log: (String) -> Unit)
         AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "有线耳机"
         AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "手机扬声器"
         AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "蓝牙通话通道"
+        AudioDeviceInfo.TYPE_REMOTE_SUBMIX -> "系统虚拟混音输出（非实体耳机）"
         else -> "音频设备($type)"
     }
 

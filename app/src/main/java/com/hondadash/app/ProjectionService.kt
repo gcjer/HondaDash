@@ -434,7 +434,7 @@ class ProjectionService : Service() {
         return null
     }
 
-    internal fun startCarLife(withInstrument: Boolean = false) {
+    internal fun startCarLife(withInstrument: Boolean = false, beforeConnect: () -> Unit = {}) {
         if (source != null) return
         cancelReconnect()
         keepRunning()
@@ -458,7 +458,10 @@ class ProjectionService : Service() {
         mutableState.update {
             it.copy(sessionId = it.sessionId + 1, sourceLinked = false, carLifeRunning = true, carLifeFirstFrame = false, source = "在车联 App 里进入「无线连接」…")
         }
+        // Launch the phone-side app on the UI thread before opening any session sockets.
+        beforeConnect()
         receiver.execute {
+            if (source !== session) return@execute
             // 车联 App 由前台页面拉起（Android 10+ 后台启动 Activity 会被拦）。
             // 地址发现持续到手机端出现监听；选定同一地址后建立七通道。
             record("[SENDER] 等待 " + (CarLifeSource.primary(this)?.title ?: "车联 App")
@@ -489,11 +492,11 @@ class ProjectionService : Service() {
     }
 
     /** 启动后一直没画面时，重建 CarLife 会话（由界面在重新拉起车联后调用）。 */
-    internal fun reconnectCarLife() {
+    internal fun reconnectCarLife(beforeConnect: () -> Unit = {}) {
         val current = source ?: return
         val resumeOutput = autoOutput
         finishSource(current, "正在重新连接 CarLife…")
-        startCarLife(withInstrument = resumeOutput)
+        startCarLife(withInstrument = resumeOutput, beforeConnect = beforeConnect)
     }
 
     internal fun stopCarLife() {
@@ -791,15 +794,11 @@ class ProjectionService : Service() {
         override val canvasHeight: Int get() = link.canvasHeight
 
         override fun start() {
-            val deadline = SystemClock.elapsedRealtime() + 180_000
-            val host = awaitSourceHost(this, deadline) ?: run {
-                dispatch { finishSource(this, "等待车联监听超时") }
-                return
-            }
             if (source !== this) return
-            link.setTarget(host)
-            record("[CARLIFE] 发送端地址=" + host)
-            link.connect((deadline - SystemClock.elapsedRealtime()).coerceAtLeast(1L))
+            val hosts = CarLifeAddresses.candidates(this@ProjectionService)
+            link.setTargets(hosts)
+            record("[CARLIFE] 正式连接候选=" + hosts.joinToString("、"))
+            link.connect(180_000)
         }
 
         override fun requestKeyframe() {
@@ -979,6 +978,8 @@ class ProjectionService : Service() {
         private val fps: Int,
     ) : CarlifePlusLink.Listener, H264Decoder.Listener, CarLifeEngine {
         private val link = CarlifePlusLink()
+        private var mediaPayload = CarLifeAudioPayload(false)
+        private var ttsPayload = CarLifeAudioPayload(true)
         private val frames = AvcStream { annexB, ts, _ -> onAccessUnit(annexB, ts) }
         private val surfaceDecoder = SurfaceAvcDecoder(main)
         private val audio = CarLifeAudio(this@ProjectionService) { message -> record(message) }
@@ -1026,9 +1027,8 @@ class ProjectionService : Service() {
         override fun onFrame(frame: CarlifeFrame) {
             if (closed) return
             if (frame.channel == CarlifeChannel.MEDIA || frame.channel == CarlifeChannel.TTS) {
-                val body = if (frame.channel == CarlifeChannel.MEDIA && frame.body.isNotEmpty() && frame.body.size % 16 == 0) {
-                    com.hondadash.app.carlife.Aes.decrypt(link.sessionKey(), frame.body) ?: frame.body
-                } else frame.body
+                val payload = if (frame.channel == CarlifeChannel.TTS) ttsPayload else mediaPayload
+                val body = payload.decode(frame.messageId, frame.body, link.sessionKey())
                 audio.onFrame(frame.channel == CarlifeChannel.TTS, frame.messageId, body)
                 return
             }
@@ -1064,6 +1064,8 @@ class ProjectionService : Service() {
         }
 
         override fun onRoundEnd(round: Int, why: String) {
+            mediaPayload = CarLifeAudioPayload(false)
+            ttsPayload = CarLifeAudioPayload(true)
             audio.reset()
             dispatch { record("[CarOne] 第 $round 轮结束：$why") }
         }

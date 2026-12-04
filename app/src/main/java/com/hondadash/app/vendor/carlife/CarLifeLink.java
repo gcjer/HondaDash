@@ -1,6 +1,8 @@
 // Derived from CarNine (c) 2026 xiaolu5hao, Apache-2.0. Modified for CarWithin. See bundled notices.
 package com.hondadash.app.vendor.carlife;
 
+import com.hondadash.app.CarLifeAudioPayload;
+
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
@@ -132,6 +134,8 @@ public final class CarLifeLink {
     // --------------------------------------------------------------- 状态
 
     private final Callback callback;
+    private final CarLifeAudioPayload mediaPayload = new CarLifeAudioPayload(false);
+    private final CarLifeAudioPayload ttsPayload = new CarLifeAudioPayload(true);
     private final int reqWidth;
     private final int reqHeight;
     private final int reqFps;
@@ -279,29 +283,30 @@ public final class CarLifeLink {
         }
     }
 
+    private List<String> targetHosts;
+
+    /** Try candidate addresses with the real CMD socket; never open-and-close a probe first. */
+    public void setTargets(List<String> hosts) {
+        targetHosts = new ArrayList<>(hosts);
+    }
+
     /** 依次连接 7 个端口；在 {@code deadlineMs} 之前不断重试（手机端可能还在启动）。 */
     public void connect(long deadlineMs) {
         running = true;
         long deadline = System.nanoTime() + deadlineMs * 1_000_000L;
         int attempt = 0;
-        InetAddress loopback;
-        try {
-            loopback = InetAddress.getByName(targetHost);
-        } catch (Exception e) {
-            try {
-                loopback = InetAddress.getByAddress(new byte[]{127, 0, 0, 1});
-            } catch (Exception ignored) {
-                close("无效的 CarLife 地址: " + targetHost);
-                return;
-            }
-        }
-
+        List<String> hosts = targetHosts == null || targetHosts.isEmpty()
+                ? java.util.Collections.singletonList(targetHost) : targetHosts;
+        int candidate = 0;
         while (running && !closed) {
             attempt++;
             try {
                 closeSockets();
+                String host = hosts.get(candidate++ % hosts.size());
+                InetAddress loopback = InetAddress.getByName(host);
                 Socket cmd = open(loopback, Channel.CMD, deadline, 500);
                 install(Channel.CMD, cmd);
+                state("CarLife 正式连接地址=" + host);
                 for (Channel ch : Channel.values()) {
                     if (ch == Channel.CMD) {
                         continue;
@@ -427,7 +432,7 @@ public final class CarLifeLink {
                 dispatch(f);
             }
         } catch (java.net.SocketException e) {
-            why = ch + " 通道被本端关闭（" + e.getMessage() + "）";
+            why = ch + " 通道连接异常（" + e.getMessage() + "）";
         } catch (Exception e) {
             why = ch + " 通道异常：" + e;
         }
@@ -470,12 +475,8 @@ public final class CarLifeLink {
             }
             case MEDIA:
             case TTS: {
-                byte[] audioBody = f.body;
-                // 与上游一致：只有 MEDIA 需要解密，且必须是 AES 块长度；TTS 保持明文。
-                if (encryptionOn && f.channel == Channel.MEDIA && audioBody.length > 0
-                        && audioBody.length % 16 == 0) {
-                    audioBody = tryDecrypt(audioBody, "MEDIA");
-                }
+                CarLifeAudioPayload payload = f.channel == Channel.TTS ? ttsPayload : mediaPayload;
+                byte[] audioBody = payload.decode(f.messageId, f.body, encryptionOn ? aesKey : null);
                 // 停止/暂停包可能是空 body，也必须交给音频层处理。
                 callback.onAudio(f.channel == Channel.TTS, f.messageId, audioBody);
                 break;

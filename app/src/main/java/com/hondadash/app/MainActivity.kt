@@ -126,6 +126,7 @@ class MainActivity : ComponentActivity() {
     private var resumed by mutableStateOf(false)
     /** 同一时刻只观察一个启动请求；停止或换会话后旧观察任务退出。 */
     private var launchWatch: kotlinx.coroutines.Job? = null
+    private val sourceLaunchGate = SourceLaunchGate()
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
             projection = (binder as ProjectionService.LocalBinder).service
@@ -297,8 +298,7 @@ class MainActivity : ComponentActivity() {
                 pendingStart = true
                 guide = VendorGuides.forSender(sender)
             } else {
-                target.startCarLife(withInstrument = true)
-                openCarLife(this@MainActivity, target)
+                target.startCarLife(withInstrument = true) { openCarLife(this@MainActivity, target) }
             }
         }
 
@@ -727,8 +727,7 @@ class MainActivity : ComponentActivity() {
                         markGuideSeen(CarLifeSource.primary(this@MainActivity))
                         if (target != null && withInstrument != null) {
                             pendingStart = null
-                            target.startCarLife(withInstrument = withInstrument)
-                            openCarLife(this@MainActivity, target)
+                            target.startCarLife(withInstrument = withInstrument) { openCarLife(this@MainActivity, target) }
                         }
                     }) {
                         Text(if (withInstrument != null) "开始连接" else "知道了")
@@ -742,8 +741,7 @@ class MainActivity : ComponentActivity() {
                         guide = null
                         pendingStart = null
                         if (target != null && withInstrument != null) {
-                            target.startCarLife(withInstrument = withInstrument)
-                            openCarLife(this@MainActivity, target)
+                            target.startCarLife(withInstrument = withInstrument) { openCarLife(this@MainActivity, target) }
                         }
                     }) { Text("不再提示") }
                 },
@@ -1060,8 +1058,7 @@ class MainActivity : ComponentActivity() {
                 } else if (!state.carLifeFirstFrame) {
                     TextButton(
                         onClick = {
-                            service.reconnectCarLife()
-                            openCarLife(this@MainActivity, service)
+                            service.reconnectCarLife { openCarLife(this@MainActivity, service) }
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -1476,6 +1473,15 @@ class MainActivity : ComponentActivity() {
      * `[SENDER] CarLife 端口` 与监听者。
      */
     private fun openCarLife(activity: Activity, service: ProjectionService) {
+        val launchState = service.state.value
+        if (launchState.sourceLinked || launchState.carLifeFirstFrame) {
+            service.record("[SENDER] 车联会话已建立，保持当前连接，不重复拉起")
+            return
+        }
+        if (!sourceLaunchGate.allow(android.os.SystemClock.elapsedRealtime())) {
+            service.record("[SENDER] 刚请求过打开车联，请等待连接完成")
+            return
+        }
         launchWatch?.cancel()
         launchHint = null
         val known = CarLifeSource.installed(activity)
