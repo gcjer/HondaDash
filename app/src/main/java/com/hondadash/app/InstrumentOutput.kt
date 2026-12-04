@@ -33,7 +33,7 @@ internal class VideoPreview {
         serial++
     }
 
-    fun source(profile: StreamProfile, displayArea: OutputDisplayArea = OutputDisplayArea()): MirrorSession.FrameSource = object : MirrorSession.FrameSource {
+    fun source(profile: StreamProfile, displayArea: OutputDisplayArea, geometry: (InstrumentGeometry) -> Unit): MirrorSession.FrameSource = object : MirrorSession.FrameSource {
         private var drawn = -1L
         private var fresh = false
         private val area = RectF()
@@ -49,24 +49,17 @@ internal class VideoPreview {
         override fun draw(canvas: Canvas, paint: Paint, frame: Int): Boolean = synchronized(this@VideoPreview) {
             val picture = bitmap ?: return@synchronized false
             if (drawn != serial) {
-                val margin = displayArea.bounded(canvas.width, canvas.height)
-                val usableWidth = canvas.width - margin.left - margin.right
-                val usableHeight = canvas.height - margin.top - margin.bottom
-                val bounds = canvasProfile.rect(
-                    picture.width, picture.height, usableWidth, usableHeight,
-                )
-                area.set(
-                    margin.left + bounds[0], margin.top + bounds[1],
-                    margin.left + bounds[2], margin.top + bounds[3],
-                )
+                val next = InstrumentGeometry.create(canvas.width, canvas.height,
+                    picture.width, picture.height, canvasProfile, displayArea)
+                area.set(next.left, next.top, next.right, next.bottom)
                 canvas.drawColor(Color.BLACK)
                 canvas.save()
                 canvas.clipRect(
-                    margin.left, margin.top,
-                    canvas.width - margin.right, canvas.height - margin.bottom,
+                    next.clipLeft, next.clipTop, next.clipRight, next.clipBottom,
                 )
                 canvas.drawBitmap(picture, null, area, this@VideoPreview.paint)
                 canvas.restore()
+                geometry(next)
                 drawn = serial
                 fresh = true
             }
@@ -94,7 +87,10 @@ internal class InstrumentOutput(
     onLearned: (Int, Int, String, String) -> Unit = { _, _, _, _ -> },
     onNegotiated: (Int, Int) -> Unit = { _, _ -> },
 ) {
-    private val session = MirrorSession(context, route, profile, preview?.source(profile, displayArea), object : MirrorSession.Listener {
+    @Volatile private var drawnGeometry: InstrumentGeometry? = null
+    private val gesture = InstrumentGesture()
+    private val session = MirrorSession(context, route, profile,
+        preview?.source(profile, displayArea) { drawnGeometry = it }, object : MirrorSession.Listener {
         override fun log(message: String) {
             if (!message.startsWith("FPS：") && !message.startsWith("手机耗时") &&
                 !message.startsWith("新来源帧") && !message.startsWith("封包/发送") &&
@@ -113,6 +109,8 @@ internal class InstrumentOutput(
     fun stop() = session.stop()
 
     /** 仪表触摸回传（在媒体通道上报，命令 32）。 */
-    fun touchSink(sink: MirrorSession.TouchSink) = session.touchSink(sink)
+    fun touchSink(sink: MirrorSession.TouchSink) = session.touchSink { action, x, y ->
+        gesture.point(action, x, y, drawnGeometry)?.let { sink.touch(action, it.first, it.second) }
+    }
 
 }

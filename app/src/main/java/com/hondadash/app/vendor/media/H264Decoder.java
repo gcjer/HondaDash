@@ -2,6 +2,7 @@
 package com.hondadash.app.vendor.media;
 
 import android.graphics.Bitmap;
+import com.hondadash.app.BitmapOutputSize;
 import android.media.Image;
 import android.media.MediaCodec;
 import android.media.MediaFormat;
@@ -32,6 +33,7 @@ public final class H264Decoder {
     private static final int COLOR_FormatYUV420Flexible = 0x7F420888;
 
     private final Listener listener;
+    private volatile long outputBounds;
 
     private MediaCodec codec;
     private MediaCodec.BufferInfo bufferInfo;
@@ -49,7 +51,16 @@ public final class H264Decoder {
     private int lastLuma = -1;
 
     public H264Decoder(Listener listener) {
+        this(listener, 0, 0);
+    }
+
+    public H264Decoder(Listener listener, int maxBitmapWidth, int maxBitmapHeight) {
         this.listener = listener;
+        setOutputSize(maxBitmapWidth, maxBitmapHeight);
+    }
+
+    public void setOutputSize(int width, int height) {
+        outputBounds = ((long) Math.max(0, width) << 32) | (Math.max(0, height) & 0xffffffffL);
     }
 
     public boolean isStarted() {
@@ -69,7 +80,7 @@ public final class H264Decoder {
     }
 
     /** 送一帧（access unit）进来解码。 */
-    public void feed(byte[] data, int offset, int length, long ptsUs, int fallbackWidth, int fallbackHeight) {
+    public synchronized void feed(byte[] data, int offset, int length, long ptsUs, int fallbackWidth, int fallbackHeight) {
         if (released || data == null || length <= 0) {
             return;
         }
@@ -217,7 +228,11 @@ public final class H264Decoder {
             android.graphics.Rect crop = image.getCropRect();
             int w = crop.width();
             int h = crop.height();
-            ensureBitmap(w, h);
+            // Decode the bitstream normally, but only convert the pixels needed by the instrument.
+            long bounds = outputBounds;
+            int[] size = BitmapOutputSize.fit(w, h, (int) (bounds >>> 32), (int) bounds);
+            int outWidth = size[0], outHeight = size[1];
+            ensureBitmap(outWidth, outHeight);
             Image.Plane[] planes = image.getPlanes();
             Image.Plane yp = planes[0];
             Image.Plane up = planes[1];
@@ -234,13 +249,13 @@ public final class H264Decoder {
 
             long sumY = 0;
             int idx = 0;
-            for (int y = 0; y < h; y++) {
-                int sourceY = crop.top + y;
+            for (int y = 0; y < outHeight; y++) {
+                int sourceY = crop.top + (int) ((long) y * h / outHeight);
                 int yBase = sourceY * yRowStride;
                 int uBase = (sourceY >> 1) * uRowStride;
                 int vBase = (sourceY >> 1) * vRowStride;
-                for (int x = 0; x < w; x++) {
-                    int sourceX = crop.left + x;
+                for (int x = 0; x < outWidth; x++) {
+                    int sourceX = crop.left + (int) ((long) x * w / outWidth);
                     int Y = yb.get(yBase + sourceX * yPixStride) & 0xFF;
                     int U = ub.get(uBase + (sourceX >> 1) * uPixStride) & 0xFF;
                     int V = vb.get(vBase + (sourceX >> 1) * vPixStride) & 0xFF;
@@ -248,8 +263,8 @@ public final class H264Decoder {
                     argb[idx++] = yuv2rgb(Y, U, V);
                 }
             }
-            lastLuma = (int) (sumY / (long) (w * h));
-            bitmap.setPixels(argb, 0, w, 0, 0, w, h);
+            lastLuma = (int) (sumY / (long) (outWidth * outHeight));
+            bitmap.setPixels(argb, 0, outWidth, 0, 0, outWidth, outHeight);
             listener.onBitmap(bitmap);
         } finally {
             image.close();
@@ -285,7 +300,7 @@ public final class H264Decoder {
         return v < 0 ? 0 : (v > 255 ? 255 : v);
     }
 
-    public void release() {
+    public synchronized void release() {
         released = true;
         if (bitmap != null) {
             bitmap.recycle();

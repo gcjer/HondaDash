@@ -11,7 +11,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
-import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -125,8 +124,8 @@ class MainActivity : ComponentActivity() {
     private var projection by mutableStateOf<ProjectionService?>(null)
     private var bound = false
     private var resumed by mutableStateOf(false)
-    /** 最近一次拉起车联 App 的时间（用于「启动后一直没画面」的提示/重连）。 */
-    private var lastSourceLaunchAt = 0L
+    /** 同一时刻只观察一个启动请求；停止或换会话后旧观察任务退出。 */
+    private var launchWatch: kotlinx.coroutines.Job? = null
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
             projection = (binder as ProjectionService.LocalBinder).service
@@ -147,18 +146,6 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         resumed = true
-        val service = projection ?: return
-        val state = service.state.value
-        if (state.carLifeRunning && !state.carLifeFirstFrame &&
-            SystemClock.elapsedRealtime() - lastSourceLaunchAt < 20_000
-        ) {
-            lifecycleScope.launch {
-                val open = withContext(Dispatchers.IO) { CarLifeProbe.open() }
-                if (open.size < CarLifeProbe.PORTS.size) {
-                    service.record("[SENDER] 车联未监听（" + open.size + "/7）；可在首页点「重新连接 CarLife」")
-                }
-            }
-        }
     }
 
     override fun onPause() {
@@ -222,10 +209,14 @@ class MainActivity : ComponentActivity() {
         }
 
         fun diagnoseCarLife() {
+            if (projection?.state?.value?.carLifeRunning == true) {
+                launchHint = LaunchHint("车联诊断", "请先停止车联，再检测监听端口，避免探测连接干扰正在运行的会话。")
+                return
+            }
             if (diagnosing) return
             diagnosing = true
             lifecycleScope.launch {
-                val open = withContext(Dispatchers.IO) { CarLifeProbe.open() }
+                val open = withContext(Dispatchers.IO) { CarLifeProbe.open(this@MainActivity) }
                 val owner = withContext(Dispatchers.IO) { CarLifeProbe.ownerLabel(this@MainActivity) }
                 diagnosing = false
                 val sender = CarLifeSource.primary(this@MainActivity)
@@ -306,16 +297,17 @@ class MainActivity : ComponentActivity() {
                 pendingStart = true
                 guide = VendorGuides.forSender(sender)
             } else {
-                openCarLife(this@MainActivity, target)
                 target.startCarLife(withInstrument = true)
+                openCarLife(this@MainActivity, target)
             }
         }
 
         fun probePorts() {
+            if (projection?.state?.value?.carLifeRunning == true) return
             if (probing) return
             probing = true
             lifecycleScope.launch {
-                val open = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { CarLifeProbe.open() }
+                val open = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { CarLifeProbe.open(this@MainActivity) }
                 val owner = CarLifeProbe.ownerLabel(this@MainActivity)
                 ports = "${open.size}/${CarLifeProbe.PORTS.size} · " + if (open.isEmpty()) "无监听" else owner
                 service?.record("CarLife 端口：" + CarLifeProbe.describe(open) + " · 监听者=" + owner)
@@ -735,8 +727,8 @@ class MainActivity : ComponentActivity() {
                         markGuideSeen(CarLifeSource.primary(this@MainActivity))
                         if (target != null && withInstrument != null) {
                             pendingStart = null
-                            openCarLife(this@MainActivity, target)
                             target.startCarLife(withInstrument = withInstrument)
+                            openCarLife(this@MainActivity, target)
                         }
                     }) {
                         Text(if (withInstrument != null) "开始连接" else "知道了")
@@ -750,8 +742,8 @@ class MainActivity : ComponentActivity() {
                         guide = null
                         pendingStart = null
                         if (target != null && withInstrument != null) {
-                            openCarLife(this@MainActivity, target)
                             target.startCarLife(withInstrument = withInstrument)
+                            openCarLife(this@MainActivity, target)
                         }
                     }) { Text("不再提示") }
                 },
@@ -1037,7 +1029,7 @@ class MainActivity : ComponentActivity() {
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (state.connected) {
+                    if (state.wifiReady) {
                         NetworkStatus.carWifiWarning(this@MainActivity)?.let { warning ->
                             Text(
                                 warning,
@@ -1068,8 +1060,8 @@ class MainActivity : ComponentActivity() {
                 } else if (!state.carLifeFirstFrame) {
                     TextButton(
                         onClick = {
-                            openCarLife(this@MainActivity, service)
                             service.reconnectCarLife()
+                            openCarLife(this@MainActivity, service)
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -1080,18 +1072,24 @@ class MainActivity : ComponentActivity() {
         }
 
         Card {
-            Item("仪表", if (state.connected) "已连接" else if (state.connecting) "连接中…" else "未连接")
-            if (!state.connected && !state.connecting) {
+            Item("仪表", when {
+                state.instrumentReady -> "仪表已就绪"
+                state.outputRunning -> "正在连接仪表…"
+                state.connecting -> "正在连接 Wi-Fi…"
+                state.wifiReady -> "已加入 Wi-Fi，等待仪表"
+                else -> state.connection
+            })
+            if (!state.wifiReady && !state.connecting) {
                 Separator()
                 Item("连接当前 Wi-Fi 上的仪表", "已加入仪表热点时点这里") { service.connectWifi() }
             }
-            if (state.connected) {
+            if (state.wifiReady) {
                 Separator()
                 Item("断开仪表", null) { service.disconnect() }
                 Separator()
                 Item(
                     if (state.outputRunning) "停止投送" else "投送到仪表",
-                    if (state.outputRunning) "进行中" else null,
+                    if (state.instrumentReady) "进行中" else if (state.outputRunning) "正在连接" else null,
                     enabled = state.carLifeRunning || state.outputRunning,
                 ) {
                     if (state.outputRunning) service.pauseOutput() else service.startOutput()
@@ -1156,11 +1154,11 @@ class MainActivity : ComponentActivity() {
 
         Card {
             var ipEdit by remember { mutableStateOf<String?>(null) }
-            Item("仪表 IP", if (state.dashIp.isBlank()) "自动（网关）" else state.dashIp) {
+            Item("仪表 IP", if (state.dashIp.isBlank()) "自动（网关）" else state.dashIp, enabled = idle) {
                 ipEdit = if (state.dashIp.isBlank()) "" else state.dashIp
             }
             ipEdit?.let { text ->
-                val valid = text.isBlank() || text.trim().matches(Regex("(?:\\d{1,3}\\.){3}\\d{1,3}"))
+                val valid = text.isBlank() || isDashboardIpv4(text.trim())
                 AlertDialog(
                     onDismissRequest = { ipEdit = null },
                     title = { Text("仪表 IP") },
@@ -1231,6 +1229,7 @@ class MainActivity : ComponentActivity() {
             Item(
                 "显示区域",
                 if (state.outputArea.isEmpty()) "默认（无留白）" else state.outputArea.encode(),
+                enabled = service != null && !state.outputRunning,
             ) { editingArea = true }
             Text(
                 "源 ${state.width}×${state.height} · 仪表 ${state.dashWidth}×${state.dashHeight}",
@@ -1242,7 +1241,7 @@ class MainActivity : ComponentActivity() {
 
         Section("投屏")
         Card {
-            if (state.connected) {
+            if (state.wifiReady) {
                 Item("断开仪表", null) { service?.disconnect() }
                 Separator()
             } else {
@@ -1266,7 +1265,7 @@ class MainActivity : ComponentActivity() {
                 },
             )
             Separator()
-            Item("清除学习尺寸", state.learned.ifBlank { "暂无" }, enabled = service != null) {
+            Item("清除学习尺寸", "当前：${state.learned.ifBlank { "暂无" }}；清除后下次按默认尺寸申请", enabled = service != null && state.learned.isNotBlank() && idle) {
                 service?.clearLearned()
             }
         }
@@ -1284,7 +1283,7 @@ class MainActivity : ComponentActivity() {
 
         Section("诊断")
         Card {
-            Item("车联诊断", if (probing) "探测中…" else ports, enabled = !probing) { onDiagnose() }
+            Item("车联诊断", if (probing) "探测中…" else ports, enabled = !probing && !state.carLifeRunning) { onDiagnose() }
         }
 
         Section("关于")
@@ -1477,6 +1476,8 @@ class MainActivity : ComponentActivity() {
      * `[SENDER] CarLife 端口` 与监听者。
      */
     private fun openCarLife(activity: Activity, service: ProjectionService) {
+        launchWatch?.cancel()
+        launchHint = null
         val known = CarLifeSource.installed(activity)
         val chosen = CarLifeSource.primary(activity)
         chosen?.packages?.forEach { pkg ->
@@ -1493,9 +1494,6 @@ class MainActivity : ComponentActivity() {
             + " · 本次使用：" + (chosen?.title ?: "无")
             + " · 启动时携带尺寸 " + size.first + "×" + size.second
             + if (current.learned.isBlank()) "（兜底值，尚未连过仪表）" else "（车机上报值）")
-        if (CarLifeProbe.portOpen(7240, 120)) {
-            service.record("[SENDER] 7240 已在监听（" + CarLifeProbe.ownerLabel(activity) + "），仍打开界面")
-        }
         val opened = SenderRouter.launch(activity, size, force = true) { service.record(it) }
         if (!opened) {
             if (chosen != null) {
@@ -1509,53 +1507,51 @@ class MainActivity : ComponentActivity() {
             }
         } else {
             service.record("[SENDER] 已请求打开：" + (chosen?.title ?: "车联"))
-            lastSourceLaunchAt = SystemClock.elapsedRealtime()
             val sender = chosen
-            lifecycleScope.launch {
+            if (!current.carLifeRunning || current.carLifeFirstFrame) return
+            launchWatch = lifecycleScope.launch {
                 var retries = 0
-                while (true) {
-                    delay(if (retries == 0) 2_500L else 3_000L)
-                    if (isFinishing) return@launch
-                    if (!service.state.value.carLifeRunning) return@launch
-                    val open = withContext(Dispatchers.IO) { CarLifeProbe.open() }
-                    if (open.isNotEmpty()) {
-                        // 车联已经开始监听：像参考实现一样自动回到本应用（车联界面留在后台）。
+                repeat(90) {
+                    delay(2_000L)
+                    val now = service.state.value
+                    if (isFinishing || !now.carLifeRunning || now.sessionId != current.sessionId) return@launch
+                    if (now.carLifeFirstFrame) {
+                        launchHint = null
                         if (!resumed) returnToApp(service)
                         return@launch
                     }
-                    if (retries >= 2) break
-                    retries++
-                    service.record(
-                        "[SENDER] 端口仍未监听，自动重新打开 " +
-                            (sender?.title ?: "车联") + "（第 " + retries + " 次）",
-                    )
-                    val reopened = SenderRouter.launch(activity, size, force = true) { service.record(it) }
-                    if (!reopened) break
-                    lastSourceLaunchAt = SystemClock.elapsedRealtime()
+                    if (!now.sourceLinked && (it == 2 || it == 5) && sender === CarWithSender && resumed && retries < 2) {
+                        retries++
+                        service.record("[SENDER] CarWith 尚未建立会话，重新打开连接页（第 "+retries+" 次）")
+                        SenderRouter.launch(activity, size, force = true) { service.record(it) }
+                    }
+                    if (it == 6 && !now.sourceLinked && resumed) showConnectionHint(sender, service)
                 }
-                val hint = VendorGuides.forSender(sender)
-                launchHint = LaunchHint(
-                    hint.title,
-                    buildString {
-                        hint.steps.forEachIndexed { index, step -> appendLine("${index + 1}. $step") }
-                        hint.note?.let { appendLine(); appendLine(it) }
-                        appendLine()
-                        append("HondaDash 会继续等待最多 3 分钟，连上后自动投屏。")
-                    },
-                    action = if (hint.openSettings) {
-                        { openCarLife(this@MainActivity, service) }
-                    } else {
-                        null
-                    },
-                    actionLabel = "打开车联 App",
-                )
             }
         }
     }
 
+    private fun showConnectionHint(sender: Sender?, service: ProjectionService) {
+        val hint = VendorGuides.forSender(sender)
+        launchHint = LaunchHint(
+            hint.title,
+            buildString {
+                hint.steps.forEachIndexed { index, step -> appendLine("${index + 1}. $step") }
+                hint.note?.let { appendLine(); appendLine(it) }
+                appendLine()
+                append("请在车联 App 中完成连接，HondaDash 会继续等待画面。")
+            },
+            action = if (hint.openSettings) {
+                { openCarLife(this@MainActivity, service) }
+            } else null,
+            actionLabel = "打开车联 App",
+        )
+    }
+
     /** 把 HondaDash 拉回前台。后台启动 Activity 可能被系统拦截，失败时还有常驻通知可点。 */
     private fun returnToApp(service: ProjectionService) {
-        service.record("[SENDER] 车联已在监听，返回 HondaDash")
+        launchHint = null
+        service.record("[SENDER] 已收到车联首帧，返回 HondaDash")
         runCatching {
             startActivity(
                 Intent(this@MainActivity, MainActivity::class.java)

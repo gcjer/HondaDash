@@ -14,7 +14,10 @@ internal object CarLifeProbe {
 
     val PORTS = intArrayOf(7240, 8240, 9240, 9241, 9242, 9340, 9440)
 
-    fun open(timeoutMs: Int = 150): List<Int> = PORTS.filter { portOpen(it, timeoutMs) }
+    fun open(context: Context, timeoutMs: Int = 150): List<Int> {
+        val host = CarLifeAddresses.probe(context, timeoutMs) ?: return emptyList()
+        return listOf(PORTS.first()) + PORTS.drop(1).filter { CarLifeAddresses.portOpen(host, it, timeoutMs) }
+    }
 
     fun portOpen(port: Int, timeoutMs: Int = 150): Boolean {
         val socket = Socket()
@@ -62,7 +65,7 @@ internal object CarLifeProbe {
         return if (owners.isEmpty()) "监听者未知" else owners.joinToString("、")
     }
 
-    fun describe(open: List<Int> = open()): String {
+    fun describe(open: List<Int>): String {
         val detail = PORTS.joinToString(" ") { if (it in open) "$it✓" else "$it✗" }
         return "${open.size}/${PORTS.size} · $detail"
     }

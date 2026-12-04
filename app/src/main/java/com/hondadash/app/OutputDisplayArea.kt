@@ -35,8 +35,8 @@ internal data class OutputDisplayArea(
     fun encode(): String = "$left,$right,$top,$bottom"
 
     fun bounded(width: Int, height: Int): OutputDisplayArea {
-        val w = width.coerceAtLeast(MIN_SIZE * 2)
-        val h = height.coerceAtLeast(MIN_SIZE * 2)
+        val w = width.coerceAtLeast(MIN_SIZE)
+        val h = height.coerceAtLeast(MIN_SIZE)
         val l = left.coerceIn(0, w - MIN_SIZE)
         val t = top.coerceIn(0, h - MIN_SIZE)
         return OutputDisplayArea(
@@ -108,7 +108,7 @@ internal fun OutputDisplayAreaDialog(
                     area = area.copy(bottom = it)
                 }
                 Text(
-                    "绿色是 CarLife 画面会占用的区域；黑边多就缩小，画面被裁就放大。",
+                    "绿色为可用显示区域。增加留白会缩小区域；减少留白会扩大区域。停止投送后调整，下次投送生效。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -124,7 +124,7 @@ internal fun OutputDisplayAreaDialog(
 private fun MarginControl(label: String, value: Int, maximum: Int, set: (Int) -> Unit) {
     Row(Modifier.fillMaxWidth()) {
         Text("$label  $value px", Modifier.weight(1f).padding(top = 12.dp))
-        TextButton(enabled = value > 0, onClick = { set((value - 8).coerceAtLeast(0)) }) { Text("缩小") }
-        TextButton(enabled = value < maximum, onClick = { set((value + 8).coerceAtMost(maximum)) }) { Text("增大") }
+        TextButton(enabled = value > 0, onClick = { set((value - 8).coerceAtLeast(0)) }) { Text("减少") }
+        TextButton(enabled = value < maximum, onClick = { set((value + 8).coerceAtMost(maximum)) }) { Text("增加") }
     }
 }

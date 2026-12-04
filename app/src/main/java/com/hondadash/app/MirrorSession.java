@@ -145,7 +145,7 @@ public final class MirrorSession {
             ByteArrayOutputStream partial = new ByteArrayOutputStream();
             long partialPts = -1;
             boolean partialKey = false;
-            int submitted = 0, sent = 0;
+            int submitted = 0, sent = 0, lastStatsSent = 0;
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
             long began = SystemClock.elapsedRealtime(), nextFrame = began, nextSync = began;
             long nextStats = began + 1000, lastStatsAt = began, lastSubmittedAt = -1, lastSent = 0;
@@ -222,13 +222,15 @@ public final class MirrorSession {
                     sent++;
                     lastSent = SystemClock.elapsedRealtime();
                 }
-                if (now >= nextStats) {
-                    long elapsed = Math.max(1, now - lastStatsAt);
-                    listener.stats("投屏中 · " + String.format(Locale.US, "%.1f", sent * 1000.0 / elapsed) + " 帧/秒"
+                long statsNow = SystemClock.elapsedRealtime();
+                if (statsNow >= nextStats) {
+                    long elapsed = Math.max(1, statsNow - lastStatsAt);
+                    listener.stats("投屏中 · " + String.format(Locale.US, "%.1f", (sent - lastStatsSent) * 1000.0 / elapsed) + " 帧/秒"
                             + (session.pushing() ? " · 主动推送" : " · 按请求发送")
                             + "\n编码 " + submitted + " 帧 · 已送 " + sent + " 帧");
-                    lastStatsAt = now;
-                    nextStats = now + 1000;
+                    lastStatsSent = sent;
+                    lastStatsAt = statsNow;
+                    nextStats = statsNow + 1000;
                 }
                 LockSupport.parkNanos(1_000_000);
             }

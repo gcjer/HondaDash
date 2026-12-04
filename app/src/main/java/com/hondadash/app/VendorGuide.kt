@@ -24,7 +24,7 @@ internal object VendorGuides {
                 "打开 CarWith，点「CarLife 连接」",
                 "看到 CarWith 桌面后返回 HondaDash，会自动探测端口",
             ),
-            "不要先打开百度 CarLife 主界面，否则会停在欢迎页；建议在 CarWith 里关闭「竖屏显示」。CarWith 1.0.18 等旧版本没有投屏入口，请直接用百度 CarLife+。投上后手机/耳机没声音：先把 CarWith 的声音输出改成手机/蓝牙，或关掉「互联通道传输音频」；仍不行再点设置里的「修复蓝牙音乐」。",
+            "不要先打开百度 CarLife 主界面，否则会停在欢迎页；建议在 CarWith 里关闭「竖屏显示」。CarWith 1.0.18 等旧版本没有投屏入口，请直接用百度 CarLife+。投上后手机/耳机没声音：先把 CarWith 的声音输出改成手机/蓝牙，并在系统媒体输出中确认当前设备。",
             openSettings = true,
         )
         HonorSender.id -> VendorGuide(

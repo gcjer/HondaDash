@@ -50,6 +50,7 @@ internal object WifiConnector {
         wifi: QrWifi.Wifi,
         onReady: (Network) -> Unit,
         onFailure: (String) -> Unit,
+        lostNetwork: (Network) -> Unit,
     ): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             onFailure("Android 10 以下不能扫码直连：请先在系统 Wi-Fi 里加入 " + wifi.ssid)
@@ -118,7 +119,7 @@ internal object WifiConnector {
             }
 
             override fun onLost(network: Network) {
-                // 用户切走 Wi-Fi 时回调；不当作错误，交给上层状态机处理。
+                lostNetwork(network)
             }
         }
         callback = networkCallback

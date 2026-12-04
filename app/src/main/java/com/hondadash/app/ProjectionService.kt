@@ -29,7 +29,10 @@ internal data class ProjectionState(
     val source: String = "CarLife 未连接",
     val connection: String = "仪表未连接",
     val output: String = "投屏未开始",
-    val connected: Boolean = false,
+    val wifiReady: Boolean = false,
+    val instrumentReady: Boolean = false,
+    val sessionId: Long = 0,
+    val sourceLinked: Boolean = false,
     val connecting: Boolean = false,
     val carLifeRunning: Boolean = false,
     /** 是否已经收到第一帧（用于「启动后一直没画面」时显示重连/提示）。 */
@@ -74,18 +77,38 @@ class ProjectionService : Service() {
     private val preview = VideoPreview()
     private var previewSurface: Surface? = null
     private var route: Route? = null
-    private var source: CarLifeEngine? = null
-    private var output: InstrumentOutput? = null
+    @Volatile private var source: CarLifeEngine? = null
+    @Volatile private var output: InstrumentOutput? = null
     private var foreground = false
     private var wifiLock: android.net.wifi.WifiManager.WifiLock? = null
     private var wakeLock: android.os.PowerManager.WakeLock? = null
     private var autoOutput = false
     private var reconnectAttempts = 0
-    private var reconnectScheduled = false
+    private var reconnectTask: Runnable? = null
+    private var wifiGeneration = 0L
+    private val networkMonitor = object : android.net.ConnectivityManager.NetworkCallback() {
+        override fun onLost(network: android.net.Network) {
+            if (route?.network() == network) loseRoute()
+        }
+
+        override fun onLinkPropertiesChanged(network: android.net.Network, properties: android.net.LinkProperties) {
+            val active = route ?: return
+            if (active.network() == network && properties.linkAddresses.none { it.address == active.local() }) loseRoute()
+        }
+    }
+    private val networks by lazy { getSystemService(android.net.ConnectivityManager::class.java) }
+    private var monitoring = false
     private val settings by lazy { getSharedPreferences("projection", MODE_PRIVATE) }
 
     override fun onCreate() {
         super.onCreate()
+        monitoring = runCatching {
+            requireNotNull(networks).registerNetworkCallback(android.net.NetworkRequest.Builder()
+                .removeCapability(android.net.NetworkCapabilities.NET_CAPABILITY_TRUSTED)
+                .removeCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
+                .removeCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI).build(), networkMonitor, main)
+        }.isSuccess
         val remembered = LearnedSizes.lookup(this)
         mutableState.update {
             it.copy(
@@ -135,26 +158,29 @@ class ProjectionService : Service() {
             .onSuccess { base ->
                 val next = applyDashIp(base)
                 if (next == route) {
-                    mutableState.update { it.copy(connecting = false, connected = true, connection = "已连接 " + next.name()) }
+                    mutableState.update { it.copy(connecting = false, wifiReady = true) }
+                    if (autoOutput && output == null) startOutput()
                     return@onSuccess
                 }
+                cancelReconnect()
                 stopOutput()
                 route = next
                 record("仪表路由：" + next)
                 mutableState.update {
                     it.copy(
-                        connected = true,
+                        wifiReady = true,
                         connecting = false,
-                        connection = "已连接 " + next.name(),
+                        connection = "Wi-Fi 路由已准备，尚未验证仪表",
                         output = if (autoOutput) "等待连接仪表" else it.output,
                     )
                 }
                 if (autoOutput) startOutput()
             }
             .onFailure { failure ->
+                disconnect()
                 record(failure.message ?: "无法使用当前 Wi-Fi")
                 mutableState.update {
-                    it.copy(connecting = false, connected = false, connection = failure.message ?: "无法使用当前 Wi-Fi")
+                    it.copy(connecting = false, wifiReady = false, connection = failure.message ?: "无法使用当前 Wi-Fi")
                 }
             }
     }
@@ -171,9 +197,13 @@ class ProjectionService : Service() {
     }
 
     internal fun selectDashIp(ip: String) {
+        if (state.value.carLifeRunning || state.value.outputRunning || state.value.connecting) return
+        if (ip.isNotBlank() && !isDashboardIpv4(ip)) return
         settings.edit().putString("dash_ip", ip).apply()
-        route = null
-        mutableState.update { it.copy(dashIp = ip, connected = false, connection = "仪表未连接") }
+        route = route?.network()?.let { network -> runCatching { applyDashIp(WifiRoute.from(this, network)) }.getOrNull() }
+        cancelReconnect()
+        mutableState.update { it.copy(dashIp = ip, wifiReady = route != null, instrumentReady = false,
+            connection = if (route != null) "Wi-Fi 路由已准备，尚未验证仪表" else "仪表未连接") }
         record(if (ip.isBlank()) "仪表 IP：自动（网关）" else "仪表 IP：$ip")
     }
 
@@ -189,20 +219,23 @@ class ProjectionService : Service() {
             record("[QR] 正在连接中，忽略重复扫码")
             return
         }
+        disconnect()
+        val generation = wifiGeneration
         mutableState.update { it.copy(connecting = true, connection = "正在连接 " + wifi.ssid + "…") }
         val started = WifiConnector.connect(
             this, wifi,
             onReady = { network ->
                 main.post {
-                    runCatching { WifiRoute.from(this, network) }
+                    if (generation != wifiGeneration) return@post
+                    runCatching { applyDashIp(WifiRoute.from(this, network)) }
                         .onSuccess { next ->
                             route = next
                             settings.edit().putString("dash_ssid", wifi.ssid).apply()
                             mutableState.update {
                                 it.copy(
                                     connecting = false,
-                                    connected = true,
-                                    connection = "已连接 " + wifi.ssid + "（回首页点「启动」）",
+                                    wifiReady = true,
+                                    connection = "已加入 Wi-Fi " + wifi.ssid + "（尚未连接仪表）",
                                 )
                             }
                             record("[QR] 仪表路由：" + next + "；只连 Wi-Fi，投屏等用户点启动")
@@ -212,7 +245,7 @@ class ProjectionService : Service() {
                             mutableState.update {
                                 it.copy(
                                     connecting = false,
-                                    connected = false,
+                                    wifiReady = false,
                                     connection = "连接后读不到 IPv4：" + (failure.message ?: "未知原因"),
                                 )
                             }
@@ -220,9 +253,13 @@ class ProjectionService : Service() {
                         }
                 }
             },
+            lostNetwork = { network -> main.post {
+                if (generation == wifiGeneration && (route == null || route?.network() == network)) loseRoute()
+            } },
             onFailure = { reason ->
                 main.post {
-                    mutableState.update { it.copy(connecting = false, connected = false, connection = reason) }
+                    if (generation != wifiGeneration) return@post
+                    mutableState.update { it.copy(connecting = false, wifiReady = false, connection = reason) }
                     record("[QR] " + reason)
                 }
             },
@@ -230,10 +267,20 @@ class ProjectionService : Service() {
         if (!started) mutableState.update { it.copy(connecting = false) }
     }
 
+    private fun loseRoute() {
+        disconnect()
+        mutableState.update { it.copy(connection = "仪表 Wi-Fi 已断开") }
+        record("仪表 Wi-Fi 已断开，请重新连接")
+    }
+
     internal fun disconnect() {
+        wifiGeneration++
+        WifiConnector.disconnect()
+        cancelReconnect()
+        autoOutput = false
         stopOutput()
         route = null
-        mutableState.update { it.copy(connected = false, connecting = false, connection = "仪表未连接", output = "投屏已停止") }
+        mutableState.update { it.copy(wifiReady = false, instrumentReady = false, connecting = false, connection = "仪表未连接", output = "投屏已停止") }
         record("已断开仪表路由")
         releaseForegroundIfIdle()
     }
@@ -260,6 +307,7 @@ class ProjectionService : Service() {
 
     internal fun saveDisplayArea(area: OutputDisplayArea) {
         val current = state.value
+        if (current.outputRunning) return
         val bounded = area.bounded(current.dashWidth, current.dashHeight)
         settings.edit().putString("output_area", bounded.encode()).apply()
         mutableState.update { it.copy(outputArea = bounded) }
@@ -286,8 +334,8 @@ class ProjectionService : Service() {
      * 不启动投屏，也不改任何尺寸设置。
      */
     internal fun probeDashboardSize() {
-        if (source != null || output != null) {
-            record("请先停止 CarLife / 投屏，再探测车机尺寸")
+        if (source != null || output != null || state.value.connecting) {
+            record("请先停止连接 / CarLife / 投屏，再探测车机尺寸")
             return
         }
         val base = route ?: runCatching { WifiRoute.current(this) }.getOrNull()
@@ -312,6 +360,7 @@ class ProjectionService : Service() {
     }
 
     internal fun clearLearned() {
+        if (source != null || output != null) return
         LearnedSizes.clear(this)
         mutableState.update {
             it.copy(learned = learnedLabel(),
@@ -352,7 +401,13 @@ class ProjectionService : Service() {
         appendLine("仪表路由: " + (active?.let { it.iface() + " " + it.local().hostAddress + " → " + it.remote().hostAddress } ?: "未连接")
             + " · " + current.connection)
         appendLine("投屏: " + current.output + " · 运行=" + current.outputRunning)
-        appendLine("CarLife 端口: " + CarLifeProbe.describe() + " · 监听者=" + CarLifeProbe.ownerLabel(this@ProjectionService))
+        appendLine("Wi-Fi 路由就绪=" + current.wifiReady + " · 仪表会话就绪=" + current.instrumentReady)
+        source?.let { appendLine(it.audioDiagnostics()) }
+        appendLine("CarLife 端口: " + if (current.carLifeRunning) {
+            "会话运行中，跳过主动探测 · 已建链=" + current.sourceLinked
+        } else {
+            CarLifeProbe.describe(CarLifeProbe.open(this@ProjectionService))
+        })
         appendLine("CarLife 发送端候选: " + CarLifeAddresses.candidates(this@ProjectionService).joinToString("、"))
         appendLine(CarLinkEcosystem.report(this@ProjectionService).prependIndent(""))
         appendLine("CarLife 组件: " + CarLifeSource.installed(this@ProjectionService)
@@ -370,20 +425,18 @@ class ProjectionService : Service() {
 
     // ------------------------------------------------------------ CarLife
 
-    /** 阻塞等待 CarLife 的 7 个端口就绪；返回最后一次探测结果。 */
-    private fun waitForPorts(attempts: Int, intervalMs: Long): List<Int> {
-        var open = CarLifeProbe.open()
-        var waited = 0
-        while (waited < attempts && open.size < CarLifeProbe.PORTS.size) {
-            Thread.sleep(intervalMs)
-            open = CarLifeProbe.open()
-            waited += 1
+    /** 手机车联可能在页面打开数秒后才监听，并且不一定在回环地址上。 */
+    private fun awaitSourceHost(session: CarLifeEngine, deadline: Long): String? {
+        while (source === session && SystemClock.elapsedRealtime() < deadline) {
+            CarLifeAddresses.probe(this)?.let { return it }
+            try { Thread.sleep(600) } catch (_: InterruptedException) { return null }
         }
-        return open
+        return null
     }
 
     internal fun startCarLife(withInstrument: Boolean = false) {
         if (source != null) return
+        cancelReconnect()
         keepRunning()
         // 优先按上次学到的车机尺寸申请源画布，减少手机端解码/缩放压力；
         // 没学过时仍用 CarLife 默认，分辨率最终由车联 App 决定。
@@ -403,13 +456,13 @@ class ProjectionService : Service() {
         autoOutput = withInstrument
         session.attach(previewSurface)
         mutableState.update {
-            it.copy(carLifeRunning = true, carLifeFirstFrame = false, source = "在车联 App 里进入「无线连接」…")
+            it.copy(sessionId = it.sessionId + 1, sourceLinked = false, carLifeRunning = true, carLifeFirstFrame = false, source = "在车联 App 里进入「无线连接」…")
         }
         receiver.execute {
             // 车联 App 由前台页面拉起（Android 10+ 后台启动 Activity 会被拦）。
-            // 这里不再自己轮询：CarLifeLink.connect 会重试 7 个端口，给用户留足手动打开车联的时间。
+            // 地址发现持续到手机端出现监听；选定同一地址后建立七通道。
             record("[SENDER] 等待 " + (CarLifeSource.primary(this)?.title ?: "车联 App")
-                + " 监听（最多 3 分钟，可手动打开）· 当前 " + CarLifeProbe.describe())
+                + " 监听（最多 3 分钟，可手动打开）")
             session.start()
         }
         if (autoOutput) prepareInstrument()
@@ -438,8 +491,9 @@ class ProjectionService : Service() {
     /** 启动后一直没画面时，重建 CarLife 会话（由界面在重新拉起车联后调用）。 */
     internal fun reconnectCarLife() {
         val current = source ?: return
+        val resumeOutput = autoOutput
         finishSource(current, "正在重新连接 CarLife…")
-        startCarLife(withInstrument = state.value.connected)
+        startCarLife(withInstrument = resumeOutput)
     }
 
     internal fun stopCarLife() {
@@ -449,11 +503,12 @@ class ProjectionService : Service() {
     private fun finishSource(session: CarLifeEngine, message: String) {
         if (source !== session) return
         source = null
+        cancelReconnect()
         autoOutput = false
         stopOutput()
         mutableState.update { it.copy(output = "投屏已停止") }
         session.close()
-        mutableState.update { it.copy(carLifeRunning = false, carLifeFirstFrame = false, source = message) }
+        mutableState.update { it.copy(sourceLinked = false, carLifeRunning = false, carLifeFirstFrame = false, source = message) }
         record(message)
         releaseForegroundIfIdle()
     }
@@ -463,15 +518,26 @@ class ProjectionService : Service() {
     internal fun startOutput() {
         val target = route ?: return
         if (source == null || output != null) return
+        autoOutput = true
+        reconnectTask?.let(main::removeCallbacks)
+        reconnectTask = null
         keepRunning()
         lateinit var session: InstrumentOutput
         var failed: String? = null
+        var nextOutputLogAt = 0L
         session = InstrumentOutput(
             this, target, profileFor(), preview,
             displayArea = state.value.outputArea,
             onStatus = { status ->
                 main.post {
-                    if (output === session) mutableState.update { it.copy(output = status) }
+                    if (output === session) {
+                        mutableState.update { it.copy(output = status) }
+                        val now = SystemClock.elapsedRealtime()
+                        if (now >= nextOutputLogAt) {
+                            nextOutputLogAt = now + 10_000
+                            record("[OUTPUT] " + status.replace('\n', ' '))
+                        }
+                    }
                 }
             },
             onLog = { message ->
@@ -491,25 +557,26 @@ class ProjectionService : Service() {
             },
             onNegotiated = { width, height ->
                 main.post {
+                    if (output !== session) return@post
+                    source?.setInstrumentSize(width, height)
                     mutableState.update { it.copy(dashWidth = width, dashHeight = height) }
-                    LearnedSizes.remember(this, "", "", width, height)
-                    mutableState.update { it.copy(learned = learnedLabel()) }
-                    reconnectAttempts = 0
-                    record("车机要求画布 " + width + "×" + height + "（已记住）")
+                    record("车机要求画布 " + width + "×" + height + "（出画成功后记忆）")
                 }
             },
             onLearned = { width, height, huid, name ->
                 main.post {
+                    if (output !== session) return@post
+                    reconnectAttempts = 0
                     LearnedSizes.remember(this, huid, name, width, height)
                     mutableState.update {
-                        it.copy(learned = learnedLabel(), dashWidth = width, dashHeight = height)
+                        it.copy(instrumentReady = true, connection = "仪表会话已就绪（已发送画面）", learned = learnedLabel(), dashWidth = width, dashHeight = height)
                     }
                     record("已学习仪表尺寸：" + width + "×" + height + (if (name.isBlank()) "" else " · " + name))
                 }
             },
         )
         output = session
-        session.touchSink { action, x, y -> touch(action, x, y) }
+        session.touchSink { action, x, y -> if (output === session) touch(action, x, y) }
         source?.enableInstrument(true)
         record("画面：" + state.value.width + "×" + state.value.height + "（CarLife）→ 仪表 "
             + state.value.dashWidth + "×" + state.value.dashHeight
@@ -531,20 +598,28 @@ class ProjectionService : Service() {
      * 间隔 1/2/4/8/16 秒。用户主动停止（pauseOutput）不会触发。
      */
     private fun maybeReconnect(failed: String?) {
-        if (failed == null || source == null || route == null) return
-        if (reconnectAttempts >= 5 || reconnectScheduled) return
+        val expectedSource = source ?: return
+        val expectedRoute = route ?: return
+        if (failed == null || !autoOutput || reconnectAttempts >= 5 || reconnectTask != null) return
+        val delay = 1000L shl reconnectAttempts
         reconnectAttempts++
-        reconnectScheduled = true
-        val delay = 1000L shl (reconnectAttempts - 1)
         record("链路中断，${delay / 1000} 秒后自动重连（第 ${reconnectAttempts}/5 次）")
-        main.postDelayed({
-            reconnectScheduled = false
-            if (source != null && route != null && output == null) startOutput()
-        }, delay)
+        val task = Runnable {
+            reconnectTask = null
+            if (autoOutput && source === expectedSource && route === expectedRoute && output == null) startOutput()
+        }
+        reconnectTask = task
+        main.postDelayed(task, delay)
+    }
+
+    private fun cancelReconnect() {
+        reconnectTask?.let(main::removeCallbacks)
+        reconnectTask = null
+        reconnectAttempts = 0
     }
 
     internal fun pauseOutput() {
-        reconnectAttempts = 0
+        cancelReconnect()
         autoOutput = false
         stopOutput()
     }
@@ -554,7 +629,8 @@ class ProjectionService : Service() {
         output = null
         session.stop()
         source?.enableInstrument(false)
-        mutableState.update { it.copy(outputRunning = false, output = message) }
+        mutableState.update { it.copy(outputRunning = false, instrumentReady = false, output = message,
+            connection = if (it.wifiReady) "Wi-Fi 路由已准备，尚未验证仪表" else it.connection) }
         releaseForegroundIfIdle()
     }
 
@@ -579,22 +655,10 @@ class ProjectionService : Service() {
         val width = session.canvasWidth
         val height = session.canvasHeight
         if (!session.hasPicture || width <= 0 || height <= 0) return false
-        val current = state.value
-        val area = current.outputArea.bounded(current.dashWidth, current.dashHeight)
-        val dashWidth = current.dashWidth.coerceAtLeast(area.left + area.right + 1)
-        val dashHeight = current.dashHeight.coerceAtLeast(area.top + area.bottom + 1)
-        val usableWidth = dashWidth - area.left - area.right
-        val usableHeight = dashHeight - area.top - area.bottom
-        val screenX = x * dashWidth
-        val screenY = y * dashHeight
-        if (screenX < area.left || screenX > dashWidth - area.right ||
-            screenY < area.top || screenY > dashHeight - area.bottom
-        ) {
-            return false
-        }
-        val nx = ((screenX - area.left) / usableWidth).coerceIn(0f, 1f)
-        val ny = ((screenY - area.top) / usableHeight).coerceIn(0f, 1f)
-        return session.touch(action, (nx * width).toInt(), (ny * height).toInt())
+        if (!x.isFinite() || !y.isFinite()) return false
+        return session.touch(action,
+            (x.coerceIn(0f, 1f) * width).toInt().coerceAtMost(width - 1),
+            (y.coerceIn(0f, 1f) * height).toInt().coerceAtMost(height - 1))
     }
 
     internal fun record(message: String) {
@@ -661,6 +725,9 @@ class ProjectionService : Service() {
     }
 
     override fun onDestroy() {
+        wifiGeneration++
+        cancelReconnect()
+        if (monitoring) runCatching { networks?.unregisterNetworkCallback(networkMonitor) }
         WifiConnector.disconnect()
         releaseLinkLocks()
         output?.stop()
@@ -686,6 +753,8 @@ class ProjectionService : Service() {
         fun requestFrame()
         fun requestKeyframe()
         fun enableInstrument(enabled: Boolean)
+        fun setInstrumentSize(width: Int, height: Int)
+        fun audioDiagnostics(): String
         fun touch(action: Int, x: Int, y: Int): Boolean
         fun close()
     }
@@ -698,8 +767,12 @@ class ProjectionService : Service() {
         val link = CarLifeLink(this, canvasWidth, canvasHeight, fps)
         private val surfaceDecoder = SurfaceAvcDecoder(main)
         private val audio = CarLifeAudio(this@ProjectionService) { message -> record(message) }
-        private var instrumentDecoder: H264Decoder? = null
+        override fun audioDiagnostics(): String = audio.diagnostics()
+        @Volatile private var instrumentDecoder: H264Decoder? = null
         private var instrumentWaitingForKey = false
+        private var decoderRecoveries = 0
+        private var convertedFrames = 0L
+        private var lastPerformanceLog = 0L
         private var sps: ByteArray? = null
         private var pps: ByteArray? = null
         private var received = 0L
@@ -718,10 +791,15 @@ class ProjectionService : Service() {
         override val canvasHeight: Int get() = link.canvasHeight
 
         override fun start() {
-            val host = CarLifeAddresses.probe(this@ProjectionService) ?: "127.0.0.1"
+            val deadline = SystemClock.elapsedRealtime() + 180_000
+            val host = awaitSourceHost(this, deadline) ?: run {
+                dispatch { finishSource(this, "等待车联监听超时") }
+                return
+            }
+            if (source !== this) return
             link.setTarget(host)
             record("[CARLIFE] 发送端地址=" + host)
-            link.connect(180_000)
+            link.connect((deadline - SystemClock.elapsedRealtime()).coerceAtLeast(1L))
         }
 
         override fun requestKeyframe() {
@@ -731,7 +809,7 @@ class ProjectionService : Service() {
         override fun touch(action: Int, x: Int, y: Int): Boolean = link.touch(action, x, y)
 
         override fun onState(message: String) = dispatch {
-            mutableState.update { it.copy(source = message) }
+            mutableState.update { it.copy(source = message, sourceLinked = it.sourceLinked || link.channelsConnected) }
             record(message)
         }
 
@@ -783,12 +861,26 @@ class ProjectionService : Service() {
 
         override fun onClosed(reason: String) = dispatch { finishSource(this, reason) }
         override fun onDecoderReady(width: Int, height: Int) = Unit
-        override fun onDecoderError(message: String) = dispatch {
-            stopOutput("仪表转码失败 · " + message)
-            record(message)
+        override fun onDecoderError(message: String) {
+            val expectedOutput = output ?: return
+            dispatch {
+                if (output !== expectedOutput) return@dispatch
+                record(message)
+                if (autoOutput && decoderRecoveries < 2) {
+                    decoderRecoveries++
+                    record("仪表解码器恢复（第 " + decoderRecoveries + "/2 次），等待新关键帧")
+                    enableInstrument(true)
+                } else {
+                    pauseOutput()
+                    mutableState.update { it.copy(output = "仪表解码失败，请重新启动投屏") }
+                }
+            }
         }
 
-        override fun onBitmap(bitmap: Bitmap) = preview.update(bitmap)
+        override fun onBitmap(bitmap: Bitmap) {
+            convertedFrames++
+            preview.update(bitmap)
+        }
         override fun onFrameRendered(totalFrames: Long, luminance: Int) = Unit
 
         @Synchronized
@@ -800,10 +892,14 @@ class ProjectionService : Service() {
             requestKeyframe()
         }
 
+        override fun setInstrumentSize(width: Int, height: Int) {
+            instrumentDecoder?.setOutputSize(width, height)
+        }
+
         @Synchronized
         override fun enableInstrument(enabled: Boolean) {
             instrumentDecoder?.release()
-            instrumentDecoder = if (enabled) H264Decoder(this) else null
+            instrumentDecoder = if (enabled) H264Decoder(this, state.value.dashWidth, state.value.dashHeight) else null
             instrumentWaitingForKey = enabled
             preview.clear()
             if (enabled) receiver.execute { requestFrame() }
@@ -840,6 +936,10 @@ class ProjectionService : Service() {
                 (received - lastReceived) * 1000.0 / duration,
                 (rendered - lastRendered) * 1000.0 / duration,
             )
+            if (now - lastPerformanceLog >= 10_000 && instrumentDecoder != null) {
+                lastPerformanceLog = now
+                record(description + " · 仪表累计转换 " + convertedFrames + " 帧")
+            }
             lastReport = now
             lastReceived = received
             lastRendered = rendered
@@ -882,8 +982,12 @@ class ProjectionService : Service() {
         private val frames = AvcStream { annexB, ts, _ -> onAccessUnit(annexB, ts) }
         private val surfaceDecoder = SurfaceAvcDecoder(main)
         private val audio = CarLifeAudio(this@ProjectionService) { message -> record(message) }
-        private var instrumentDecoder: H264Decoder? = null
+        override fun audioDiagnostics(): String = audio.diagnostics()
+        @Volatile private var instrumentDecoder: H264Decoder? = null
         private var instrumentWaitingForKey = false
+        private var decoderRecoveries = 0
+        private var convertedFrames = 0L
+        private var lastPerformanceLog = 0L
         private var sps: ByteArray? = null
         private var pps: ByteArray? = null
         private var received = 0L
@@ -909,15 +1013,23 @@ class ProjectionService : Service() {
         override val canvasHeight: Int get() = if (height > 0) height else requestedCanvasHeight
 
         override fun start() {
-            val host = CarLifeAddresses.probe(this@ProjectionService) ?: "127.0.0.1"
+            val host = awaitSourceHost(this, SystemClock.elapsedRealtime() + 180_000) ?: run {
+                dispatch { finishSource(this, "等待车联监听超时") }
+                return
+            }
+            if (source !== this) return
             link.setTarget(host, 3000)
             record("[CARLIFE] 发送端地址=" + host)
             link.start()
         }
 
         override fun onFrame(frame: CarlifeFrame) {
+            if (closed) return
             if (frame.channel == CarlifeChannel.MEDIA || frame.channel == CarlifeChannel.TTS) {
-                audio.onFrame(frame.channel == CarlifeChannel.TTS, frame.messageId, frame.body)
+                val body = if (frame.channel == CarlifeChannel.MEDIA && frame.body.isNotEmpty() && frame.body.size % 16 == 0) {
+                    com.hondadash.app.carlife.Aes.decrypt(link.sessionKey(), frame.body) ?: frame.body
+                } else frame.body
+                audio.onFrame(frame.channel == CarlifeChannel.TTS, frame.messageId, body)
                 return
             }
             if (frame.channel == CarlifeChannel.VIDEO && frame.messageId == CarlifeChannel.MSG_VIDEO_CHUNK) {
@@ -934,7 +1046,7 @@ class ProjectionService : Service() {
             if (message == lastState) return
             lastState = message
             dispatch {
-                mutableState.update { it.copy(source = message) }
+                mutableState.update { it.copy(source = message, sourceLinked = connected == total && total > 0) }
                 record("[CarOne] $text")
             }
         }
@@ -951,8 +1063,9 @@ class ProjectionService : Service() {
             // 对端自有编码档位；回包尺寸由 CarOne 的 EncodeSize 决定，这里只用于日志。
         }
 
-        override fun onRoundEnd(round: Int, why: String) = dispatch {
-            record("[CarOne] 第 $round 轮结束：$why")
+        override fun onRoundEnd(round: Int, why: String) {
+            audio.reset()
+            dispatch { record("[CarOne] 第 $round 轮结束：$why") }
         }
 
         override fun onNeedCarPlus(round: Int, attempt: Int) = dispatch {
@@ -985,12 +1098,26 @@ class ProjectionService : Service() {
 
         override fun onDecoderReady(width: Int, height: Int) = Unit
 
-        override fun onDecoderError(message: String) = dispatch {
-            stopOutput("仪表转码失败 · " + message)
-            record(message)
+        override fun onDecoderError(message: String) {
+            val expectedOutput = output ?: return
+            dispatch {
+                if (output !== expectedOutput) return@dispatch
+                record(message)
+                if (autoOutput && decoderRecoveries < 2) {
+                    decoderRecoveries++
+                    record("仪表解码器恢复（第 " + decoderRecoveries + "/2 次），等待新关键帧")
+                    enableInstrument(true)
+                } else {
+                    pauseOutput()
+                    mutableState.update { it.copy(output = "仪表解码失败，请重新启动投屏") }
+                }
+            }
         }
 
-        override fun onBitmap(bitmap: Bitmap) = preview.update(bitmap)
+        override fun onBitmap(bitmap: Bitmap) {
+            convertedFrames++
+            preview.update(bitmap)
+        }
         override fun onFrameRendered(totalFrames: Long, luminance: Int) = Unit
 
         @Synchronized
@@ -1002,6 +1129,10 @@ class ProjectionService : Service() {
             requestKeyframe()
         }
 
+        override fun setInstrumentSize(width: Int, height: Int) {
+            instrumentDecoder?.setOutputSize(width, height)
+        }
+
         override fun requestKeyframe() {
             if (link.isRunning()) link.resendEncoderSize()
         }
@@ -1009,7 +1140,7 @@ class ProjectionService : Service() {
         @Synchronized
         override fun enableInstrument(enabled: Boolean) {
             instrumentDecoder?.release()
-            instrumentDecoder = if (enabled) H264Decoder(this) else null
+            instrumentDecoder = if (enabled) H264Decoder(this, state.value.dashWidth, state.value.dashHeight) else null
             instrumentWaitingForKey = enabled
             preview.clear()
             if (enabled) receiver.execute { requestFrame() }
@@ -1046,6 +1177,10 @@ class ProjectionService : Service() {
                 (received - lastReceived) * 1000.0 / duration,
                 (rendered - lastRendered) * 1000.0 / duration,
             )
+            if (now - lastPerformanceLog >= 10_000 && instrumentDecoder != null) {
+                lastPerformanceLog = now
+                record(description + " · 仪表累计转换 " + convertedFrames + " 帧")
+            }
             lastReport = now
             lastReceived = received
             lastRendered = rendered

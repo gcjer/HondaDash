@@ -188,6 +188,8 @@ public final class CarLifeLink {
         this.reqFps = fps;
     }
 
+    public boolean getChannelsConnected() { return running && !closed && sockets.size() == Channel.values().length; }
+
     public int getCanvasWidth() {
         return canvasWidth;
     }
