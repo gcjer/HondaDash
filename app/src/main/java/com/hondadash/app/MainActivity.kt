@@ -1,6 +1,8 @@
 package com.hondadash.app
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -630,6 +632,30 @@ class MainActivity : ComponentActivity() {
                         Text(wifi.ssid, fontWeight = FontWeight.SemiBold)
                         Text(wifi.authLabel, style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            if (wifi.isOpen) "密码：无（开放网络）" else "密码：${wifi.password}",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        if (!wifi.isOpen) {
+                            TextButton(
+                                onClick = {
+                                    copyToClipboard("仪表 Wi-Fi 密码", wifi.password)
+                                },
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+                            ) { Text("复制密码") }
+                        }
+                        Text(
+                            "如果手机没有自动连上，打开系统 Wi-Fi，手动选择上面的 SSID 并输入密码。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        TextButton(
+                            onClick = {
+                                if (!wifi.isOpen) copyToClipboard("仪表 Wi-Fi 密码", wifi.password)
+                                WifiConnector.openWifiSettings(this@MainActivity)
+                            },
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+                        ) { Text("打开系统 Wi-Fi（手动连接）") }
                         Text("只负责把手机连上仪表 Wi-Fi，不会启动投屏。连上后回首页点「启动」，投屏仍在车联 App 里操作。仪表热点没有外网，系统提示「无法上网」时选保持连接即可。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1526,6 +1552,16 @@ class MainActivity : ComponentActivity() {
         runCatching {
             getSystemService(android.app.ActivityManager::class.java)?.moveTaskToFront(taskId, 0)
         }
+    }
+
+    private fun copyToClipboard(label: String, text: String) {
+        val clipboard = getSystemService(ClipboardManager::class.java)
+        if (clipboard == null) {
+            android.widget.Toast.makeText(this, "系统剪贴板不可用", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
+        android.widget.Toast.makeText(this, "已复制，可粘贴到系统 Wi-Fi 密码框", android.widget.Toast.LENGTH_SHORT).show()
     }
 
     private fun settingsSsid(): String =
