@@ -1512,13 +1512,26 @@ class MainActivity : ComponentActivity() {
             lastSourceLaunchAt = SystemClock.elapsedRealtime()
             val sender = chosen
             lifecycleScope.launch {
-                delay(2_500)
-                val open = withContext(Dispatchers.IO) { CarLifeProbe.open() }
-                if (isFinishing) return@launch
-                if (open.isNotEmpty()) {
-                    // 车联已经开始监听：像参考实现一样自动回到本应用（车联界面留在后台）。
-                    if (!resumed) returnToApp(service)
-                    return@launch
+                var retries = 0
+                while (true) {
+                    delay(if (retries == 0) 2_500L else 3_000L)
+                    if (isFinishing) return@launch
+                    if (!service.state.value.carLifeRunning) return@launch
+                    val open = withContext(Dispatchers.IO) { CarLifeProbe.open() }
+                    if (open.isNotEmpty()) {
+                        // 车联已经开始监听：像参考实现一样自动回到本应用（车联界面留在后台）。
+                        if (!resumed) returnToApp(service)
+                        return@launch
+                    }
+                    if (retries >= 2) break
+                    retries++
+                    service.record(
+                        "[SENDER] 端口仍未监听，自动重新打开 " +
+                            (sender?.title ?: "车联") + "（第 " + retries + " 次）",
+                    )
+                    val reopened = SenderRouter.launch(activity, size, force = true) { service.record(it) }
+                    if (!reopened) break
+                    lastSourceLaunchAt = SystemClock.elapsedRealtime()
                 }
                 val hint = VendorGuides.forSender(sender)
                 launchHint = LaunchHint(

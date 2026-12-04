@@ -10,16 +10,23 @@ import android.hardware.camera2.CaptureRequest
 import android.os.Bundle
 import android.util.Size
 import android.util.TypedValue
+import android.view.GestureDetector
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
@@ -28,6 +35,8 @@ import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
@@ -54,6 +63,12 @@ class ScanActivity : ComponentActivity() {
     private var preview: PreviewView? = null
     private var provider: ProcessCameraProvider? = null
     private var analysis: ImageAnalysis? = null
+    private var camera: Camera? = null
+    private var scaleDetector: ScaleGestureDetector? = null
+    private var tapDetector: GestureDetector? = null
+    private var torch: TextView? = null
+    private var torchOn = false
+    private var zoomBase = 1f
     private var handled = false
     private val worker = Executors.newSingleThreadExecutor()
     private val pickImage = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -98,45 +113,109 @@ class ScanActivity : ComponentActivity() {
         }
         preview = view
         root.addView(view)
-        val gallery = TextView(this).apply {
-            text = "相册"
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-            setPadding((20 * resources.displayMetrics.density).toInt(), (16 * resources.displayMetrics.density).toInt(),
-                (20 * resources.displayMetrics.density).toInt(), (16 * resources.displayMetrics.density).toInt())
-            setOnClickListener { pickImage.launch("image/*") }
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP or Gravity.START,
-            )
+        root.addView(ScanOverlayView(this), FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT,
+        ))
+
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((8 * resources.displayMetrics.density).toInt(), 0,
+                (8 * resources.displayMetrics.density).toInt(), 0)
         }
-        root.addView(gallery)
+        val back = actionText("返回") { finish() }
+        val spacer = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+        }
+        val torchButton = actionText("手电筒") { toggleTorch() }.also { torch = it }
+        val album = actionText("相册") { pickImage.launch("image/*") }
+        topBar.addView(back)
+        topBar.addView(spacer)
+        topBar.addView(torchButton)
+        topBar.addView(album)
+        root.addView(topBar, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP,
+        ))
+        applyStatusBarInset(topBar, 6)
+
         val hint = TextView(this).apply {
-            text = "把仪表屏幕上的 Wi-Fi 二维码放进取景框；扫不上可点左上角「相册」选截图"
+            text = "将二维码放入框内，即可自动识别；也可以点右上角「相册」"
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             gravity = Gravity.CENTER
             setShadowLayer(6f, 0f, 2f, Color.BLACK)
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM,
-            ).apply { bottomMargin = (72 * resources.displayMetrics.density).toInt() }
+            ).apply { bottomMargin = (48 * resources.displayMetrics.density).toInt() }
         }
         root.addView(hint)
-        val cancel = TextView(this).apply {
-            text = "取消"
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-            setPadding((20 * resources.displayMetrics.density).toInt(), (16 * resources.displayMetrics.density).toInt(),
-                (20 * resources.displayMetrics.density).toInt(), (16 * resources.displayMetrics.density).toInt())
-            setOnClickListener { finish() }
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP or Gravity.END,
-            )
+
+        scaleDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+                zoomBase = camera?.cameraInfo?.zoomState?.value?.zoomRatio ?: 1f
+                return true
+            }
+
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                val max = camera?.cameraInfo?.zoomState?.value?.maxZoomRatio ?: 1f
+                val next = (zoomBase * detector.scaleFactor).coerceIn(1f, max.coerceAtLeast(1f))
+                camera?.cameraControl?.setZoomRatio(next)
+                return true
+            }
+        })
+        tapDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onSingleTapUp(e: MotionEvent): Boolean {
+                focusAt(e.x, e.y)
+                return true
+            }
+        })
+        preview?.setOnTouchListener { _, event ->
+            scaleDetector?.onTouchEvent(event)
+            tapDetector?.onTouchEvent(event)
+            false
         }
-        root.addView(cancel)
         return root
+    }
+
+    private fun actionText(label: String, onClick: () -> Unit): TextView = TextView(this).apply {
+        text = label
+        setTextColor(Color.WHITE)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        setPadding((14 * resources.displayMetrics.density).toInt(), (12 * resources.displayMetrics.density).toInt(),
+            (14 * resources.displayMetrics.density).toInt(), (12 * resources.displayMetrics.density).toInt())
+        setShadowLayer(6f, 0f, 2f, Color.BLACK)
+        setOnClickListener { onClick() }
+    }
+
+    private fun toggleTorch() {
+        torchOn = !torchOn
+        torch?.text = if (torchOn) "关灯" else "手电筒"
+        camera?.cameraControl?.enableTorch(torchOn)
+    }
+
+    private fun focusAt(x: Float, y: Float) {
+        val view = preview ?: return
+        val control = camera?.cameraControl ?: return
+        val point = view.meteringPointFactory.createPoint(x, y)
+        runCatching {
+            control.startFocusAndMetering(FocusMeteringAction.Builder(point).build())
+        }
+    }
+
+    /** 部分系统状态栏是悬浮的，顶部按钮需要自己让出 inset。 */
+    private fun applyStatusBarInset(view: View, baseTopDp: Int) {
+        ViewCompat.setOnApplyWindowInsetsListener(view) { target, insets ->
+            val top = insets.getInsets(WindowInsetsCompat.Type.systemBars()).top
+            val params = target.layoutParams as FrameLayout.LayoutParams
+            val margin = top + (baseTopDp * resources.displayMetrics.density).toInt()
+            if (params.topMargin != margin) {
+                params.topMargin = margin
+                target.layoutParams = params
+            }
+            insets
+        }
+        ViewCompat.requestApplyInsets(view)
     }
 
     @androidx.annotation.OptIn(ExperimentalCamera2Interop::class)
@@ -180,7 +259,10 @@ class ScanActivity : ComponentActivity() {
             analysis = analyzer
             runCatching {
                 cameraProvider.unbindAll()
-                cameraProvider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, previewUseCase, analyzer)
+                camera = cameraProvider.bindToLifecycle(
+                    this, CameraSelector.DEFAULT_BACK_CAMERA, previewUseCase, analyzer,
+                )
+                if (torchOn) camera?.cameraControl?.enableTorch(true)
             }.onFailure {
                 Toast.makeText(context, "相机启动失败：" + (it.message ?: "未知原因"), Toast.LENGTH_LONG).show()
                 finish()
