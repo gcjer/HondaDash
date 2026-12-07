@@ -45,6 +45,8 @@ internal data class ProjectionState(
     val dashHeight: Int = 432,
     val outputRunning: Boolean = false,
     val fps: Int = 20,
+    /** 声音输出：自动 / 手机扬声器 / 蓝牙耳机。 */
+    val audioOutput: AudioOutput = AudioOutput.AUTO,
     val learned: String = "",
     val scale: StreamProfile.Scale = StreamProfile.Scale.FIT,
     /** 仪表 IP：空 = 自动（当前 Wi-Fi 网关）。 */
@@ -112,7 +114,9 @@ class ProjectionService : Service() {
         val remembered = LearnedSizes.lookup(this)
         mutableState.update {
             it.copy(
-                fps = settings.getInt("fps", 20).takeIf { fps -> fps in listOf(20, 25, 30) } ?: 20,
+                // 源帧率跟随仪表协商值（默认 30）；旧安装里遗留的 20/25 不再沿用，否则帧率被卡在 20。
+                fps = 30,
+                audioOutput = AudioOutput.read(this),
                 // 预览框按 CarLife 默认 16:9；仪表画布优先用上次学到的真实尺寸
                 width = CARLIFE_DEFAULT_WIDTH,
                 height = CARLIFE_DEFAULT_HEIGHT,
@@ -333,6 +337,13 @@ class ProjectionService : Service() {
      * 只读探测仪表上报的原生尺寸（10921 + 10930），给不知道 CarLife / Car+ 该填多少的用户用。
      * 不启动投屏，也不改任何尺寸设置。
      */
+    internal fun selectAudioOutput(mode: AudioOutput) {
+        AudioOutput.remember(this, mode)
+        mutableState.update { it.copy(audioOutput = mode) }
+        (source as? CarLifeEngine)?.setAudioOutput(mode)
+        record("声音输出：" + mode.title + "（" + mode.detail + "）")
+    }
+
     internal fun probeDashboardSize() {
         if (source != null || output != null || state.value.connecting) {
             record("请先停止连接 / CarLife / 投屏，再探测车机尺寸")
@@ -563,6 +574,8 @@ class ProjectionService : Service() {
                     if (output !== session) return@post
                     source?.setInstrumentSize(width, height)
                     mutableState.update { it.copy(dashWidth = width, dashHeight = height) }
+                    // 仪表会话已就绪才开第二路解码：之前还没连上就转码，白抢读线程。
+                    source?.enableInstrument(true)
                     record("车机要求画布 " + width + "×" + height + "（出画成功后记忆）")
                 }
             },
@@ -580,7 +593,6 @@ class ProjectionService : Service() {
         )
         output = session
         session.touchSink { action, x, y -> if (output === session) touch(action, x, y) }
-        source?.enableInstrument(true)
         record("画面：" + state.value.width + "×" + state.value.height + "（CarLife）→ 仪表 "
             + state.value.dashWidth + "×" + state.value.dashHeight
             + " · " + when (state.value.scale) {
@@ -757,6 +769,7 @@ class ProjectionService : Service() {
         fun requestKeyframe()
         fun enableInstrument(enabled: Boolean)
         fun setInstrumentSize(width: Int, height: Int)
+        fun setAudioOutput(mode: AudioOutput)
         fun audioDiagnostics(): String
         fun touch(action: Int, x: Int, y: Int): Boolean
         fun close()
@@ -771,6 +784,7 @@ class ProjectionService : Service() {
         private val surfaceDecoder = SurfaceAvcDecoder(main)
         private val audio = CarLifeAudio(this@ProjectionService) { message -> record(message) }
         override fun audioDiagnostics(): String = audio.diagnostics()
+        override fun setAudioOutput(mode: AudioOutput) = audio.setOutput(mode)
         @Volatile private var instrumentDecoder: H264Decoder? = null
         private var instrumentWaitingForKey = false
         private var decoderRecoveries = 0
@@ -786,6 +800,16 @@ class ProjectionService : Service() {
         private var height = canvasHeight
         private var lastPts = 0L
         private var lastReport = 0L
+        private var lastFrameAt = 0L
+        private var intervalCount = 0L
+        private var intervalSum = 0L
+        private var intervalMax = 0L
+        private var burstFrames = 0L
+        private var previewDecodeUs = 0L
+        private var previewDecodeMaxUs = 0L
+        private var instrumentDecodeUs = 0L
+        private var instrumentDecodeMaxUs = 0L
+        private var decodeSamples = 0L
         private var closed = false
         @Volatile override var hasPicture = false
             private set
@@ -840,6 +864,15 @@ class ProjectionService : Service() {
                 val bytes = Avc.annexB(data)
                 lastPts = maxOf(lastPts + 1, SystemClock.elapsedRealtimeNanos() / 1000)
                 received++
+                val now = SystemClock.elapsedRealtime()
+                if (lastFrameAt > 0) {
+                    val interval = now - lastFrameAt
+                    intervalCount++
+                    intervalSum += interval
+                    if (interval > intervalMax) intervalMax = interval
+                    if (interval < 20) burstFrames++
+                }
+                lastFrameAt = now
                 val key = Avc.hasNal(bytes, 5)
                 sps = Avc.parameterSet(bytes, 7) ?: sps
                 pps = Avc.parameterSet(bytes, 8) ?: pps
@@ -850,8 +883,18 @@ class ProjectionService : Service() {
                         record("CarLife 已接收首个完整关键帧")
                     }
                 }
+                val previewStart = System.nanoTime()
                 surfaceDecoder.feed(bytes, key, sps, pps, lastPts, width, height)
+                val instrumentStart = System.nanoTime()
                 feedInstrument(bytes, key)
+                val decodeEnd = System.nanoTime()
+                val previewUs = (instrumentStart - previewStart) / 1000
+                val instrumentUs = (decodeEnd - instrumentStart) / 1000
+                previewDecodeUs += previewUs
+                if (previewUs > previewDecodeMaxUs) previewDecodeMaxUs = previewUs
+                instrumentDecodeUs += instrumentUs
+                if (instrumentUs > instrumentDecodeMaxUs) instrumentDecodeMaxUs = instrumentUs
+                decodeSamples++
                 report()
             } catch (error: Exception) {
                 dispatch { finishSource(this, "CarLife 视频格式异常 · " + error.message) }
@@ -876,9 +919,9 @@ class ProjectionService : Service() {
             }
         }
 
-        override fun onBitmap(bitmap: Bitmap) {
+        override fun onBitmap(bitmap: Bitmap): Bitmap? {
             convertedFrames++
-            preview.update(bitmap)
+            return preview.update(bitmap)
         }
         override fun onFrameRendered(totalFrames: Long, luminance: Int) = Unit
 
@@ -928,16 +971,37 @@ class ProjectionService : Service() {
             val rendered = surfaceDecoder.framesRendered
             val actualWidth = surfaceDecoder.width.takeIf { it > 0 } ?: width
             val actualHeight = surfaceDecoder.height.takeIf { it > 0 } ?: height
+            val actualRate = (received - lastReceived) * 1000.0 / duration
             val description = String.format(
                 java.util.Locale.ROOT,
                 "源画面 %d×%d · 接收 %.1f / 预览 %.1f FPS",
                 actualWidth, actualHeight,
-                (received - lastReceived) * 1000.0 / duration,
+                actualRate,
                 (rendered - lastRendered) * 1000.0 / duration,
             )
-            if (now - lastPerformanceLog >= 10_000 && instrumentDecoder != null) {
+            if (now - lastPerformanceLog >= 10_000 && decodeSamples > 0) {
                 lastPerformanceLog = now
-                record(description + " · 仪表累计转换 " + convertedFrames + " 帧")
+                val frames = intervalCount.coerceAtLeast(1)
+                record(String.format(
+                    java.util.Locale.ROOT,
+                    "%s · 帧间隔 平均 %.1fms / 最大 %dms / 突发 %d 帧 · 解码 预览 %.1f/%.1fms · 仪表 %.1f/%.1fms（均/峰） · 累计转换 %d 帧",
+                    description,
+                    intervalSum.toDouble() / frames, intervalMax, burstFrames,
+                    previewDecodeUs.toDouble() / decodeSamples / 1000.0,
+                    previewDecodeMaxUs.toDouble() / 1000.0,
+                    instrumentDecodeUs.toDouble() / decodeSamples / 1000.0,
+                    instrumentDecodeMaxUs.toDouble() / 1000.0,
+                    convertedFrames,
+                ))
+                intervalCount = 0
+                intervalSum = 0
+                intervalMax = 0
+                burstFrames = 0
+                previewDecodeUs = 0
+                previewDecodeMaxUs = 0
+                instrumentDecodeUs = 0
+                instrumentDecodeMaxUs = 0
+                decodeSamples = 0
             }
             lastReport = now
             lastReceived = received
@@ -984,6 +1048,7 @@ class ProjectionService : Service() {
         private val surfaceDecoder = SurfaceAvcDecoder(main)
         private val audio = CarLifeAudio(this@ProjectionService) { message -> record(message) }
         override fun audioDiagnostics(): String = audio.diagnostics()
+        override fun setAudioOutput(mode: AudioOutput) = audio.setOutput(mode)
         @Volatile private var instrumentDecoder: H264Decoder? = null
         private var instrumentWaitingForKey = false
         private var decoderRecoveries = 0
@@ -1116,9 +1181,9 @@ class ProjectionService : Service() {
             }
         }
 
-        override fun onBitmap(bitmap: Bitmap) {
+        override fun onBitmap(bitmap: Bitmap): Bitmap? {
             convertedFrames++
-            preview.update(bitmap)
+            return preview.update(bitmap)
         }
         override fun onFrameRendered(totalFrames: Long, luminance: Int) = Unit
 

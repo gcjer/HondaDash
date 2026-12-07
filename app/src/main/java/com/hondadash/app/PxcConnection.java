@@ -26,6 +26,7 @@ import java.security.KeyPairGenerator;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
 import java.util.List;
+import java.util.Locale;
 import java.util.TimeZone;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -93,6 +94,7 @@ final class PxcConnection implements AutoCloseable {
     // 触摸去抖：车机不发独立抬起码，静默 50ms 视为抬手
     private float touchX, touchY;
     private long lastTouchDownAt, lastTouchEventAt;
+    private int touchLogs;
     private ScheduledFuture<?> touchRelease;
 
     PxcConnection(android.content.Context context, Route route, MirrorSession.Listener listener) {
@@ -505,6 +507,12 @@ final class PxcConnection implements AutoCloseable {
         int rawX = body.getShort() & 0xffff, rawY = body.getShort() & 0xffff;
         float x = Math.max(0f, Math.min(1f, rawX / (float) Math.max(1, mediaWidth)));
         float y = Math.max(0f, Math.min(1f, rawY / (float) Math.max(1, mediaHeight)));
+        if (touchLogs < 12) {
+            touchLogs++;
+            listener.log(label + " 触摸 #" + touchLogs + " action=" + action
+                    + " raw=" + rawX + "," + rawY + " 画布=" + mediaWidth + "×" + mediaHeight
+                    + " → " + String.format(Locale.US, "%.3f,%.3f", x, y));
+        }
         long now = SystemClock.elapsedRealtime();
         if (action == 1) {
             if (now - lastTouchDownAt > 100) {

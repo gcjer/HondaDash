@@ -13,22 +13,24 @@ internal class VideoPreview {
     private var bitmap: Bitmap? = null
     private var serial = 0L
 
+    /**
+     * 接住解码器交出的一帧，并把上一帧的缓冲还给它（零拷贝）。
+     * 解码器只会写归还的缓冲，不会碰这里正持有的这一帧。
+     */
     @Synchronized
-    fun update(frame: Bitmap) {
+    fun update(frame: Bitmap): Bitmap? {
+        if (frame.isRecycled) return null
         val previous = bitmap
-        val target = if (previous?.width == frame.width && previous.height == frame.height) {
-            previous
-        } else {
-            previous?.recycle()
-            Bitmap.createBitmap(frame.width, frame.height, Bitmap.Config.ARGB_8888).also { bitmap = it }
-        }
-        Canvas(target).drawBitmap(frame, 0f, 0f, paint)
+        bitmap = frame
         serial++
+        return previous?.takeIf {
+            !it.isRecycled && it.width == frame.width && it.height == frame.height
+        }
     }
 
     @Synchronized
     fun clear() {
-        bitmap?.recycle()
+        bitmap?.let { if (!it.isRecycled) it.recycle() }
         bitmap = null
         serial++
     }

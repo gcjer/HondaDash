@@ -24,8 +24,11 @@ public final class H264Decoder {
 
         void onFrameRendered(long totalFrames, int luminance);
 
-        /** 解好的一帧（ARGB_8888）。注意：Bitmap 会被复用，绘制方必须立即拷贝或同步绘制。 */
-        void onBitmap(Bitmap bitmap);
+        /**
+         * 解好的一帧（ARGB_8888）。返回上一帧用过的 Bitmap 即可复用（可以为 null）：
+         * 解码器下一帧会直接写进这个归还的缓冲，绘制方只要保证不再引用它就行。
+         */
+        Bitmap onBitmap(Bitmap bitmap);
 
         void onDecoderError(String message);
     }
@@ -49,6 +52,18 @@ public final class H264Decoder {
     private Bitmap bitmap;
     private long frameIndex;
     private int lastLuma = -1;
+
+    // 平面缓存：每帧整块 memcpy 出来，之后用数组下标取像素（逐像素 ByteBuffer.get 太慢）
+    private byte[] yBytes;
+    private byte[] uBytes;
+    private byte[] vBytes;
+    // 输出像素 → 源像素的映射表，避免每像素两次整数除法
+    private int[] xMap;
+    private int xMapOut = -1;
+    private int xMapSource = -1;
+    private int[] yMap;
+    private int yMapOut = -1;
+    private int yMapSource = -1;
 
     public H264Decoder(Listener listener) {
         this(listener, 0, 0);
@@ -214,7 +229,7 @@ public final class H264Decoder {
         }
     }
 
-    /** 把 YUV 输出转成 Bitmap（复用同一个 Bitmap，避免每帧分配）。 */
+    /** 把 YUV 输出转成 Bitmap（复用绘制方归还的 Bitmap，避免每帧分配和多余拷贝）。 */
     private void render(int index) {
         Image image = null;
         try {
@@ -233,48 +248,121 @@ public final class H264Decoder {
             int[] size = BitmapOutputSize.fit(w, h, (int) (bounds >>> 32), (int) bounds);
             int outWidth = size[0], outHeight = size[1];
             ensureBitmap(outWidth, outHeight);
+            if (bitmap == null) {
+                return;
+            }
+
             Image.Plane[] planes = image.getPlanes();
             Image.Plane yp = planes[0];
             Image.Plane up = planes[1];
             Image.Plane vp = planes[2];
-            ByteBuffer yb = yp.getBuffer();
-            ByteBuffer ub = up.getBuffer();
-            ByteBuffer vb = vp.getBuffer();
             int yRowStride = yp.getRowStride();
             int yPixStride = yp.getPixelStride();
             int uRowStride = up.getRowStride();
             int uPixStride = up.getPixelStride();
             int vRowStride = vp.getRowStride();
             int vPixStride = vp.getPixelStride();
+            yBytes = copyPlane(yp.getBuffer(), yBytes);
+            uBytes = copyPlane(up.getBuffer(), uBytes);
+            vBytes = copyPlane(vp.getBuffer(), vBytes);
+            if (yBytes == null || uBytes == null || vBytes == null) {
+                return;
+            }
+
+            ensureMaps(w, h, outWidth, outHeight, crop.left, crop.top);
 
             long sumY = 0;
+            int samples = 0;
             int idx = 0;
+            boolean packed = yPixStride == 1 && uPixStride == 1 && vPixStride == 1;
             for (int y = 0; y < outHeight; y++) {
-                int sourceY = crop.top + (int) ((long) y * h / outHeight);
+                int sourceY = yMap[y];
                 int yBase = sourceY * yRowStride;
                 int uBase = (sourceY >> 1) * uRowStride;
                 int vBase = (sourceY >> 1) * vRowStride;
                 for (int x = 0; x < outWidth; x++) {
-                    int sourceX = crop.left + (int) ((long) x * w / outWidth);
-                    int Y = yb.get(yBase + sourceX * yPixStride) & 0xFF;
-                    int U = ub.get(uBase + (sourceX >> 1) * uPixStride) & 0xFF;
-                    int V = vb.get(vBase + (sourceX >> 1) * vPixStride) & 0xFF;
-                    sumY += Y;
+                    int sourceX = xMap[x];
+                    int Y, U, V;
+                    if (packed) {
+                        Y = yBytes[yBase + sourceX] & 0xFF;
+                        U = uBytes[uBase + (sourceX >> 1)] & 0xFF;
+                        V = vBytes[vBase + (sourceX >> 1)] & 0xFF;
+                    } else {
+                        Y = yBytes[yBase + sourceX * yPixStride] & 0xFF;
+                        U = uBytes[uBase + (sourceX >> 1) * uPixStride] & 0xFF;
+                        V = vBytes[vBase + (sourceX >> 1) * vPixStride] & 0xFF;
+                    }
+                    // 亮度只用于「有没有画面」判断，抽样足够，省掉每像素一次加法
+                    if ((x & 15) == 0) {
+                        sumY += Y;
+                        samples++;
+                    }
                     argb[idx++] = yuv2rgb(Y, U, V);
                 }
             }
-            lastLuma = (int) (sumY / (long) (outWidth * outHeight));
+            lastLuma = samples > 0 ? (int) (sumY / samples) : -1;
             bitmap.setPixels(argb, 0, outWidth, 0, 0, outWidth, outHeight);
-            listener.onBitmap(bitmap);
+            handOff(outWidth, outHeight);
         } finally {
             image.close();
         }
     }
 
+    /** 把这一帧交给绘制方，并取回可以复用的旧缓冲（零拷贝的关键）。 */
+    private void handOff(int outWidth, int outHeight) {
+        Bitmap out = bitmap;
+        if (out == null) {
+            return;
+        }
+        bitmap = null;
+        Bitmap spare = listener.onBitmap(out);
+        if (spare != null && !spare.isRecycled()
+                && spare.getWidth() == outWidth && spare.getHeight() == outHeight) {
+            bitmap = spare;
+        }
+    }
+
+    private static byte[] copyPlane(ByteBuffer buffer, byte[] reuse) {
+        if (buffer == null) {
+            return null;
+        }
+        int size = buffer.remaining();
+        if (size <= 0) {
+            return null;
+        }
+        byte[] target = (reuse != null && reuse.length >= size) ? reuse : new byte[size];
+        buffer.get(target, 0, size);
+        return target;
+    }
+
+    /** 输出像素 → 源像素的映射表，尺寸变化时才重建。 */
+    private void ensureMaps(int w, int h, int outWidth, int outHeight, int cropLeft, int cropTop) {
+        if (xMap == null || xMapOut != outWidth || xMapSource != w) {
+            int[] map = new int[outWidth];
+            for (int x = 0; x < outWidth; x++) {
+                map[x] = cropLeft + (int) ((long) x * w / outWidth);
+            }
+            xMap = map;
+            xMapOut = outWidth;
+            xMapSource = w;
+        }
+        if (yMap == null || yMapOut != outHeight || yMapSource != h) {
+            int[] map = new int[outHeight];
+            for (int y = 0; y < outHeight; y++) {
+                map[y] = cropTop + (int) ((long) y * h / outHeight);
+            }
+            yMap = map;
+            yMapOut = outHeight;
+            yMapSource = h;
+        }
+    }
+
     private void ensureBitmap(int w, int h) {
-        if (bitmap == null || bitmap.getWidth() != w || bitmap.getHeight() != h) {
-            if (bitmap != null) bitmap.recycle();
+        if (bitmap == null || bitmap.isRecycled() || bitmap.getWidth() != w || bitmap.getHeight() != h) {
+            if (bitmap != null && !bitmap.isRecycled()) bitmap.recycle();
             bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        }
+        if (argb == null || argb.length != w * h) {
             argb = new int[w * h];
         }
     }
@@ -303,10 +391,17 @@ public final class H264Decoder {
     public synchronized void release() {
         released = true;
         if (bitmap != null) {
-            bitmap.recycle();
+            if (!bitmap.isRecycled()) bitmap.recycle();
             bitmap = null;
-            argb = null;
         }
+        argb = null;
+        yBytes = null;
+        uBytes = null;
+        vBytes = null;
+        xMap = null;
+        yMap = null;
+        xMapOut = -1;
+        yMapOut = -1;
         started = false;
         if (codec != null) {
             try {

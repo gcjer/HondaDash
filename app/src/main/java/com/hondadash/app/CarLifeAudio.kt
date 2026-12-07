@@ -21,8 +21,10 @@ import java.util.concurrent.atomic.AtomicLong
  * Network callbacks only enqueue messages; format changes and stop/pause cannot release a track
  * while another thread is writing it. Device changes follow Android's selected media output.
  */
-internal class CarLifeAudio(context: Context, private val log: (String) -> Unit) {
-    private val audioManager = context.applicationContext.getSystemService(AudioManager::class.java)
+internal class CarLifeAudio(private val context: Context, private val log: (String) -> Unit) {
+    private val appContext = context.applicationContext
+    private val audioManager = appContext.getSystemService(AudioManager::class.java)
+    @Volatile private var outputMode = AudioOutput.read(appContext)
     @Volatile private var closed = false
     @Volatile private var routeVersion = 0L
     private val media = ChannelPlayer(false)
@@ -34,6 +36,14 @@ internal class CarLifeAudio(context: Context, private val log: (String) -> Unit)
     private val observing = runCatching {
         audioManager?.registerAudioDeviceCallback(deviceCallback, Handler(Looper.getMainLooper()))
     }.isSuccess
+
+    /** 切换「自动 / 手机扬声器 / 蓝牙耳机」，正在播的音轨会立即改路由。 */
+    fun setOutput(mode: AudioOutput) {
+        if (mode == outputMode) return
+        outputMode = mode
+        routeVersion++
+        log("CarLife 音频输出切换：" + mode.title)
+    }
 
     fun onFrame(isTts: Boolean, messageId: Int, body: ByteArray) {
         if (closed) return
@@ -50,8 +60,14 @@ internal class CarLifeAudio(context: Context, private val log: (String) -> Unit)
             }
             if (isTts) TTS_PCM else MEDIA_PCM -> channel.offer(body, false)
             if (isTts) TTS_AAC else MEDIA_AAC -> channel.offer(body, true)
-            if (isTts) TTS_STOP else MEDIA_STOP -> channel.stop()
-            MEDIA_PAUSE -> if (!isTts) channel.stop()
+            if (isTts) TTS_STOP else MEDIA_STOP -> {
+                log("CarLife 音频 " + (if (isTts) "TTS" else "MEDIA") + "：收到停止包")
+                channel.stop()
+            }
+            MEDIA_PAUSE -> if (!isTts) {
+                log("CarLife 音频 MEDIA：收到暂停包")
+                channel.stop()
+            }
         }
     }
 
@@ -166,6 +182,7 @@ internal class CarLifeAudio(context: Context, private val log: (String) -> Unit)
             var decodedFormat: CarLifeAudioFormat? = null
             var lastRouteVersion = -1L
             var lastRouteId = Int.MIN_VALUE
+            var submixFallbackTried = false
             var nextReport = 0L
             var writtenBytes = 0L
             var lastUnderruns = 0
@@ -199,12 +216,13 @@ internal class CarLifeAudio(context: Context, private val log: (String) -> Unit)
                     publishedTrack = track
                     trackFormat = format
                     lastRouteVersion = routeVersion
+                    submixFallbackTried = false
                 }
                 val output = track ?: return
                 if (lastRouteVersion != routeVersion) {
-                    // Clear preference instead of picking the first connected A2DP device.
-                    output.setPreferredDevice(null)
+                    applyOutput(output)
                     lastRouteVersion = routeVersion
+                    submixFallbackTried = false
                 }
                 var failure = 0
                 val complete = writeCarLifeAudio(pcm, { current(epoch) }) { offset, count ->
@@ -220,6 +238,21 @@ internal class CarLifeAudio(context: Context, private val log: (String) -> Unit)
                 val now = SystemClock.elapsedRealtime()
                 val route = output.routedDevice
                 routeDescription = route?.let { typeName(it.type) } ?: "路由尚未确认"
+                // 车机/投屏模式会把媒体音频塞进 REMOTE_SUBMIX（虚拟混音），实体喇叭没有声音。
+                // AUTO 模式下检测到就自动改走手机扬声器；用户也可以在设置里固定扬声器/蓝牙耳机。
+                if (outputMode == AudioOutput.AUTO && !submixFallbackTried
+                    && route?.type == AudioDeviceInfo.TYPE_REMOTE_SUBMIX) {
+                    submixFallbackTried = true
+                    val speaker = AudioOutput.preferredDevice(audioManager, AudioOutput.SPEAKER)
+                    val switched = speaker != null &&
+                        runCatching { output.setPreferredDevice(speaker) }.getOrDefault(false)
+                    if (switched) {
+                        log("CarLife 音频 $label：输出是系统虚拟混音（无声），已自动切到手机扬声器；" +
+                            "要耳机请在设置 → 声音输出里选蓝牙耳机")
+                    } else {
+                        warn("输出是系统虚拟混音（无声），且无法切到手机扬声器")
+                    }
+                }
                 if ((route?.id ?: -1) != lastRouteId || now >= nextReport) {
                     nextReport = now + 10_000
                     lastRouteId = route?.id ?: -1
@@ -368,11 +401,33 @@ internal class CarLifeAudio(context: Context, private val log: (String) -> Unit)
             .setTransferMode(AudioTrack.MODE_STREAM).build()
         try {
             check(output.state == AudioTrack.STATE_INITIALIZED) { "AudioTrack 未初始化" }
+            applyOutput(output)
             output.play()
             return output
         } catch (error: Exception) {
             output.release()
             throw error
+        }
+    }
+
+    /** 按用户选择强制输出设备；AUTO 交回系统。 */
+    private fun applyOutput(track: AudioTrack) {
+        val mode = outputMode
+        if (mode == AudioOutput.AUTO) {
+            runCatching { track.setPreferredDevice(null) }
+            return
+        }
+        val device = AudioOutput.preferredDevice(audioManager, mode)
+        if (device == null) {
+            log("CarLife 音频：没有找到" + mode.title + "，暂用系统默认输出")
+            runCatching { track.setPreferredDevice(null) }
+            return
+        }
+        val ok = runCatching { track.setPreferredDevice(device) }.getOrDefault(false)
+        if (!ok) {
+            log("CarLife 音频：切换到" + mode.title + "失败，继续用系统默认输出")
+        } else if (mode == AudioOutput.BLUETOOTH && device.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+            log("CarLife 音频：没有连接蓝牙耳机，改用手机扬声器")
         }
     }
 

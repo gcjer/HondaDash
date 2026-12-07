@@ -88,6 +88,7 @@ public final class CarLifeLink {
     static final int MSG_VERSION = 98305;              // {1:major, 2:minor}
     static final int MSG_RECEIVER_INFO = 98307;        // 车机品牌/型号/版本
     static final int MSG_VIDEO_INIT = 98311;           // {1:w, 2:h, 3:fps}
+    static final int MSG_VIDEO_FRAME_RATE = 98316;     // 0x1800C {1:fps} 动态改手机编码帧率
     static final int MSG_VIDEO_START = 98313;
     static final int MSG_RECEIVER_ID = 98343;          // {1:uuid}
     static final int MSG_PHONE_CHALLENGE = 98376;      // {1:"2.0;"+32hex}
@@ -100,6 +101,7 @@ public final class CarLifeLink {
     static final int MSG_MD_VERSION = 65538;           // {1:1} = 版本匹配
     static final int MSG_MD_INFO = 65540;              // {4:brand, 14:model, 20:sdk}
     static final int MSG_VIDEO_INIT_DONE = 65544;      // {1:w, 2:h, 3:fps}
+    static final int MSG_VIDEO_FRAME_RATE_DONE = 65549; // 0x1000D 手机已应用帧率
     static final int MSG_MD_AUTHEN_RESPONSE = 65609;   // {1:proof}
     static final int MSG_MD_PHONE_ELIGIBLE = 65611;    // {1:bool}
     static final int MSG_MD_START_ENCRYPT = 65642;
@@ -398,6 +400,8 @@ public final class CarLifeLink {
             case MSG_MD_AES_KEY: return "MD_AES_KEY";
             case MSG_MD_ENCRYPT_READY: return "MD_ENCRYPT_READY";
             case MSG_VIDEO_INIT_DONE: return "MD_VIDEO_INIT_DONE";
+            case MSG_VIDEO_FRAME_RATE: return "HU_VIDEO_FRAME_RATE";
+            case MSG_VIDEO_FRAME_RATE_DONE: return "MD_VIDEO_FRAME_RATE_DONE";
             case MSG_VIDEO_FRAME: return "VIDEO_FRAME";
             case MSG_VERSION: return "HU_VERSION";
             case MSG_RECEIVER_INFO: return "HU_RECEIVER_INFO";
@@ -628,7 +632,19 @@ public final class CarLifeLink {
                     videoStarted = true;
                     sendCmd(MSG_VIDEO_START, new byte[0]);
                     state("已请求开始推流");
+                    // CarLife 手机默认常以 20fps 编码，光在 VIDEO_INIT 里写 30 不生效，
+                    // 必须再发一次编码帧率变更命令（0x1800C）。重复几次防止手机启动阶段忽略。
+                    daemon("carlife-fps", () -> {
+                        for (int i = 0; i < 3 && running && !closed; i++) {
+                            sleep(i == 0 ? 700 : 2500);
+                            requestFrameRate(reqFps);
+                        }
+                    });
                 }
+                break;
+            }
+            case MSG_VIDEO_FRAME_RATE_DONE: {
+                state("手机已应用编码帧率" + (body.length > 0 ? " " + Proto.Reader.intField(body, 1, 0) : ""));
                 break;
             }
             default:
@@ -697,6 +713,21 @@ public final class CarLifeLink {
             sb.append(String.format("%02x", b & 0xFF));
         }
         return sb.toString();
+    }
+
+    /** 请求手机把编码帧率改成 fps（CarLife 0x1800C）。 */
+    public boolean requestFrameRate(int fps) {
+        if (closed || !running || fps < 5 || fps > 60) {
+            return false;
+        }
+        try {
+            sendCmd(MSG_VIDEO_FRAME_RATE, new Proto.Writer().int32(1, fps).toByteArray());
+            d("请求编码帧率 " + fps);
+            return true;
+        } catch (Exception e) {
+            d("请求编码帧率失败：" + e);
+            return false;
+        }
     }
 
     private void sendCmd(int messageId, byte[] body) throws IOException {

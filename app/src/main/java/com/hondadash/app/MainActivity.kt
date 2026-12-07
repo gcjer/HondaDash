@@ -1236,6 +1236,29 @@ class MainActivity : ComponentActivity() {
             )
         }
 
+        Section("声音")
+        Card {
+            var audioMenu by remember { mutableStateOf(false) }
+            Box {
+                Item("声音输出", state.audioOutput.title + " · " + state.audioOutput.detail) { audioMenu = true }
+                DropdownMenu(audioMenu, { audioMenu = false }) {
+                    AudioOutput.entries.forEach { mode ->
+                        DropdownMenuItem(text = { Text(mode.title + " · " + mode.detail) }, onClick = {
+                            service?.selectAudioOutput(mode)
+                            audioMenu = false
+                        })
+                    }
+                }
+            }
+            Text(
+                "车机没声音时，可强制手机扬声器或蓝牙耳机。前提是车机仍把 CarLife 音频发给手机；" +
+                    "如果车机设置里关闭了「互联音频」，日志会显示音频收到 0 包，这里也放不出声音。",
+                Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
         Section("投屏")
         Card {
             if (state.wifiReady) {
