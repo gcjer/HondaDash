@@ -1,5 +1,8 @@
 package com.hondadash.app;
 
+import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
+import android.media.MediaFormat;
 import android.os.Build;
 import android.os.SystemClock;
 import android.util.Base64;
@@ -419,6 +422,57 @@ final class PxcConnection implements AutoCloseable {
                 .toString();
     }
 
+    /**
+     * 仪表上报的尺寸不一定能被手机 H.264 编码器接受（例如 1024×600 高度不是 16 的倍数）。
+     * 先保留原尺寸；只有原尺寸找不到编码器时，才尝试最近的 16 对齐尺寸。
+     */
+    private HondaMedia.Negotiated fitEncoder(HondaMedia.Negotiated n) {
+        if (encoderSupports(n.width(), n.height(), n.fps())) return n;
+        int w = n.width(), h = n.height();
+        int[][] candidates = {
+                {w, align(h, 16, true)}, {w, align(h, 16, false)},
+                {align(w, 16, true), h}, {align(w, 16, false), h},
+                {w, align(h, 8, true)}, {w, align(h, 8, false)},
+                {align(w, 16, true), align(h, 16, true)},
+        };
+        for (int[] size : candidates) {
+            int cw = size[0], ch = size[1];
+            if (cw == w && ch == h) continue;
+            if (cw < 64 || ch < 64 || cw > 1920 || ch > 1920 || (cw & 1) != 0 || (ch & 1) != 0) continue;
+            if (!encoderSupports(cw, ch, n.fps())) continue;
+            listener.log(label + " 仪表要求 " + w + "×" + h
+                    + " 没有可用编码器，改用 " + cw + "×" + ch + "（编码器对齐）");
+            return new HondaMedia.Negotiated(cw, ch, n.fps(), n.encoder(), n.extension());
+        }
+        listener.log(label + " 仪表要求 " + w + "×" + h
+                + "，所有编码器尺寸都不可用，仍按原尺寸尝试");
+        return n;
+    }
+
+    private static int align(int value, int unit, boolean up) {
+        int aligned = up ? ((value + unit - 1) / unit) * unit : (value / unit) * unit;
+        return Math.max(2, aligned);
+    }
+
+    /** 与 MirrorSession 创建编码器时使用同一组参数，避免“探测说支持、实际配置失败”。 */
+    private static boolean encoderSupports(int width, int height, int fps) {
+        MediaFormat format = MediaFormat.createVideoFormat("video/avc", width, height);
+        format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+        format.setInteger(MediaFormat.KEY_BIT_RATE, 3_000_000);
+        format.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
+        format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
+        format.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline);
+        int level = StreamProfile.avcLevel(width, height, fps);
+        format.setInteger(MediaFormat.KEY_LEVEL,
+                level == 30 ? MediaCodecInfo.CodecProfileLevel.AVCLevel3
+                        : level == 31 ? MediaCodecInfo.CodecProfileLevel.AVCLevel31
+                        : MediaCodecInfo.CodecProfileLevel.AVCLevel4);
+        MediaCodecList codecs = new MediaCodecList(MediaCodecList.REGULAR_CODECS);
+        if (codecs.findEncoderForFormat(format) != null) return true;
+        format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible);
+        return codecs.findEncoderForFormat(format) != null;
+    }
+
     // ------------------------------------------------------------ 媒体面（10921）
 
     /**
@@ -438,7 +492,7 @@ final class PxcConnection implements AutoCloseable {
                 case 16: {
                     HondaMedia.Negotiated negotiated;
                     try {
-                        negotiated = HondaMedia.parse(payload);
+                        negotiated = fitEncoder(HondaMedia.parse(payload));
                     } catch (IllegalArgumentException e) {
                         throw new IOException(e.getMessage(), e);
                     }

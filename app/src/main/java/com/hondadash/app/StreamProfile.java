@@ -44,8 +44,8 @@ public record StreamProfile(int width, int height, int fps, int bitrate, int cap
     /** H.264 级别按宏块数与每秒宏块数计算（编码器配置用）。 */
     public static int avcLevel(int width, int height, int fps) {
         int w = (width + 15) / 16, h = (height + 15) / 16, mb = w * h;
-        if (mb <= 1620 && mb * fps <= 40500 && w * w <= 1620 * 8 && h * h <= 1620 * 8) return 30;
-        if (mb <= 3600 && mb * fps <= 108000 && w * w <= 3600 * 8 && h * h <= 3600 * 8) return 31;
+        if (mb <= 1620 && mb * fps <= 40500) return 30;
+        if (mb <= 3600 && mb * fps <= 108000) return 31;
         return 40;
     }
 
