@@ -30,6 +30,10 @@ internal data class ProjectionState(
     val connection: String = "仪表未连接",
     val output: String = "投屏未开始",
     val wifiReady: Boolean = false,
+    /** 当前 Wi-Fi 名称（SSID），读不到时为空。 */
+    val wifiName: String = "",
+    /** 当前 Wi-Fi 的仪表 10930 端口是否可达（绿点依据）。 */
+    val dashboardReachable: Boolean = false,
     val instrumentReady: Boolean = false,
     val sessionId: Long = 0,
     val sourceLinked: Boolean = false,
@@ -85,10 +89,15 @@ class ProjectionService : Service() {
     private var wifiLock: android.net.wifi.WifiManager.WifiLock? = null
     private var wakeLock: android.os.PowerManager.WakeLock? = null
     private var autoOutput = false
+    @Volatile private var probingDashboard = false
     private var reconnectAttempts = 0
     private var reconnectTask: Runnable? = null
     private var wifiGeneration = 0L
     private val networkMonitor = object : android.net.ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: android.net.Network) {
+            main.post { refreshDashboardReachability() }
+        }
+
         override fun onLost(network: android.net.Network) {
             if (route?.network() == network) loseRoute()
         }
@@ -164,6 +173,7 @@ class ProjectionService : Service() {
                 if (next == route) {
                     mutableState.update { it.copy(connecting = false, wifiReady = true) }
                     if (autoOutput && output == null) startOutput()
+                    refreshDashboardReachability()
                     return@onSuccess
                 }
                 cancelReconnect()
@@ -173,20 +183,56 @@ class ProjectionService : Service() {
                 mutableState.update {
                     it.copy(
                         wifiReady = true,
+                        dashboardReachable = false,
                         connecting = false,
                         connection = "Wi-Fi 路由已准备，尚未验证仪表",
                         output = if (autoOutput) "等待连接仪表" else it.output,
                     )
                 }
                 if (autoOutput) startOutput()
+                refreshDashboardReachability()
             }
             .onFailure { failure ->
                 disconnect()
                 record(failure.message ?: "无法使用当前 Wi-Fi")
                 mutableState.update {
-                    it.copy(connecting = false, wifiReady = false, connection = failure.message ?: "无法使用当前 Wi-Fi")
+                    it.copy(connecting = false, wifiReady = false, dashboardReachable = false, connection = failure.message ?: "无法使用当前 Wi-Fi")
                 }
             }
+    }
+
+    /**
+     * 探测当前 Wi-Fi 的仪表 10930，只有端口真的可访问才算“仪表 Wi-Fi 已连接”。
+     * 只探测网关或手填的仪表 IP，不扫描整个网段。
+     */
+    internal fun refreshDashboardReachability() {
+        val ssid = NetworkStatus.connectedSsid(this)
+        if (state.value.wifiName != ssid) {
+            mutableState.update { it.copy(wifiName = ssid) }
+        }
+        if (state.value.instrumentReady) {
+            if (!state.value.dashboardReachable) mutableState.update { it.copy(dashboardReachable = true) }
+            return
+        }
+        val target = route ?: runCatching { WifiRoute.current(this) }.getOrNull() ?: return
+        val host = target.remote().hostAddress
+        if (probingDashboard) return
+        probingDashboard = true
+        runCatching {
+            receiver.execute {
+                val reachable = runCatching { CarLifeAddresses.portOpen(host, 10930, 700) }.getOrDefault(false)
+                main.post {
+                    probingDashboard = false
+                    val previous = state.value.dashboardReachable
+                    val next = state.value.instrumentReady || reachable
+                    mutableState.update { it.copy(dashboardReachable = next) }
+                    if (previous != next) {
+                        record(if (next) "仪表 Wi-Fi 已连接（$host:10930 可访问）"
+                        else "仪表 Wi-Fi 未连接（$host:10930 不可访问）")
+                    }
+                }
+            }
+        }.onFailure { probingDashboard = false }
     }
 
     /** 手填了仪表 IP 就用它替换网关地址。 */
@@ -206,9 +252,10 @@ class ProjectionService : Service() {
         settings.edit().putString("dash_ip", ip).apply()
         route = route?.network()?.let { network -> runCatching { applyDashIp(WifiRoute.from(this, network)) }.getOrNull() }
         cancelReconnect()
-        mutableState.update { it.copy(dashIp = ip, wifiReady = route != null, instrumentReady = false,
+        mutableState.update { it.copy(dashIp = ip, wifiReady = route != null, dashboardReachable = false, instrumentReady = false,
             connection = if (route != null) "Wi-Fi 路由已准备，尚未验证仪表" else "仪表未连接") }
         record(if (ip.isBlank()) "仪表 IP：自动（网关）" else "仪表 IP：$ip")
+        refreshDashboardReachability()
     }
 
     /**
@@ -284,7 +331,7 @@ class ProjectionService : Service() {
         autoOutput = false
         stopOutput()
         route = null
-        mutableState.update { it.copy(wifiReady = false, instrumentReady = false, connecting = false, connection = "仪表未连接", output = "投屏已停止") }
+        mutableState.update { it.copy(wifiReady = false, dashboardReachable = false, instrumentReady = false, connecting = false, connection = "仪表未连接", output = "投屏已停止") }
         record("已断开仪表路由")
         releaseForegroundIfIdle()
     }

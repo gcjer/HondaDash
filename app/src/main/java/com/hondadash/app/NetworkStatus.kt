@@ -47,6 +47,17 @@ internal object NetworkStatus {
         return Snapshot(wifi, cellular, validated, wifiName, hasCellularInternet)
     }
 
+    /** 当前 Wi-Fi 的 SSID；不要求它是不是系统默认网络。读不到时返回空串。 */
+    fun connectedSsid(context: Context): String {
+        val info = runCatching {
+            @Suppress("DEPRECATION")
+            context.getSystemService(android.net.wifi.WifiManager::class.java)?.connectionInfo
+        }.getOrNull() ?: return ""
+        if (info.networkId == -1) return ""
+        val name = info.ssid?.trim('"').orEmpty()
+        return if (name.isBlank() || name == "<unknown ssid>" || name == "0x") "" else name
+    }
+
     /** 当前默认网络像车机热点、又没有外网时返回提示；否则 null。 */
     fun carWifiWarning(context: Context): String? {
         val info = inspect(context)

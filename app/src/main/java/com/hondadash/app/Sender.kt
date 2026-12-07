@@ -223,10 +223,10 @@ internal object CarWithSender : Sender {
     // HyperOS 上 CarLife*Activity 已不存在（实测报 Unable to find explicit activity class），
     // UCarConnectInfoActivity 存在；其余 UCar* 是各版本可能的主页/连接页，失败会被忽略。
     private val entries = listOf(
-        // 先打开「连接信息」页，很多版本这里会直接给出 CarLife/无线连接入口；
-        // 失败再退回设置首页，最后才试各版本私有 CarLife 页。
-        "com.carwith.launcher.settings.phone.UCarConnectInfoActivity",
+        // QITOU 实测：CarWith 没有 MAIN/LAUNCHER 入口，但把一级设置页 UCarScreenSettingsActivity
+        // 导出给外部；先开这个页面，用户可以在里面进 CarLife → 无线连接。
         "com.carwith.launcher.settings.phone.UCarScreenSettingsActivity",
+        "com.carwith.launcher.settings.phone.UCarConnectInfoActivity",
         "com.carwith.launcher.settings.phone.UCarSettingsActivity",
         "com.carwith.launcher.settings.phone.UCarMainActivity",
         "com.carwith.launcher.settings.phone.UCarConnectActivity",

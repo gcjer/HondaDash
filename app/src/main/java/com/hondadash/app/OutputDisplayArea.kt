@@ -108,7 +108,7 @@ internal fun OutputDisplayAreaDialog(
                     area = area.copy(bottom = it)
                 }
                 Text(
-                    "绿色为可用显示区域。增加留白会缩小区域；减少留白会扩大区域。停止投送后调整，下次投送生效。",
+                    "绿色为可用显示区域。增加留白会缩小区域；减少留白会扩大区域。停止投屏后调整，下次投屏生效。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

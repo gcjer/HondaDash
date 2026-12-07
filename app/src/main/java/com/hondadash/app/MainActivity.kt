@@ -70,7 +70,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.Icons
@@ -159,7 +158,7 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    private enum class Page { HOME, SETTINGS, LOGS, DONATE }
+    private enum class Page { HOME, SETTINGS, LOGS, DONATE, ABOUT }
 
     private data class Installing(
         val update: AndroidUpdates.Update,
@@ -182,7 +181,6 @@ class MainActivity : ComponentActivity() {
         var fullscreen by rememberSaveable { mutableStateOf(false) }
         var checking by remember { mutableStateOf(false) }
         var autoChecked by rememberSaveable { mutableStateOf(false) }
-        var accelerated by remember { mutableStateOf(GithubFetch.accelerated(this@MainActivity)) }
         var detail by remember { mutableStateOf<Detail?>(null) }
         var install by remember { mutableStateOf<Installing?>(null) }
         var ports by remember { mutableStateOf("—") }
@@ -392,7 +390,7 @@ class MainActivity : ComponentActivity() {
 
         fun parent(target: Page): Page? = when (target) {
             Page.HOME -> null
-            Page.DONATE -> Page.SETTINGS
+            Page.DONATE, Page.ABOUT -> Page.SETTINGS
             else -> Page.HOME
         }
         fun back() {
@@ -403,6 +401,15 @@ class MainActivity : ComponentActivity() {
             }
         }
         BackHandler(enabled = fullscreen || page != Page.HOME) { back() }
+
+        // 首页定时探测仪表 10930，绿点代表端口真的可达。
+        LaunchedEffect(page, service, state.instrumentReady) {
+            if (service == null || page != Page.HOME || state.instrumentReady) return@LaunchedEffect
+            while (true) {
+                service.refreshDashboardReachability()
+                delay(5_000)
+            }
+        }
 
         // 全屏时隐藏状态栏/导航栏，退出时恢复
         LaunchedEffect(fullscreen) {
@@ -432,7 +439,7 @@ class MainActivity : ComponentActivity() {
             Scaffold(
                 containerColor = MaterialTheme.colorScheme.background,
                 bottomBar = {
-                    if (page != Page.DONATE) {
+                    if (page != Page.DONATE && page != Page.ABOUT) {
                         NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                             NavigationBarItem(
                                 selected = page == Page.HOME,
@@ -488,24 +495,17 @@ class MainActivity : ComponentActivity() {
                                     onShow = { title, message, url -> detail = Detail(title, message, url = url) },
                                 )
                                 Page.SETTINGS -> Settings(
-                                    state = state, idle = idle, accelerated = accelerated,
+                                    state = state, idle = idle,
                                     onScan = { scan() },
                                     onDiagnose = { diagnoseCarLife() },
-                                    onGuide = {
-                                        guide = VendorGuides.forSender(CarLifeSource.primary(this@MainActivity))
-                                    },
-                                    onDonate = { page = Page.DONATE },
-                                    onAccelerated = {
-                                        accelerated = it
-                                        GithubFetch.setAccelerated(this@MainActivity, it)
-                                    },
+                                    onAbout = { page = Page.ABOUT },
                                     service = service,
                                     onCheck = { check(true) }, checking = checking,
                                     ports = ports, probing = probing,
-                                    onShow = { title, message, url -> detail = Detail(title, message, url = url) },
                                 )
                                 Page.LOGS -> Logs(state, service)
                                 Page.DONATE -> Donation()
+                                Page.ABOUT -> About(onDonate = { page = Page.DONATE })
                             }
                             Spacer(Modifier.height(12.dp))
                         }
@@ -766,7 +766,7 @@ class MainActivity : ComponentActivity() {
                 Text("本田", style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
             } else {
-                if (page == Page.DONATE) {
+                if (page == Page.DONATE || page == Page.ABOUT) {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回",
                             tint = MaterialTheme.colorScheme.primary)
@@ -780,6 +780,7 @@ class MainActivity : ComponentActivity() {
                         Page.SETTINGS -> "设置"
                         Page.LOGS -> "日志"
                         Page.DONATE -> "捐赠"
+                        Page.ABOUT -> "关于"
                         Page.HOME -> ""
                     },
                     style = MaterialTheme.typography.titleLarge,
@@ -831,6 +832,11 @@ class MainActivity : ComponentActivity() {
                 fontWeight = FontWeight.SemiBold,
             )
         }
+    }
+
+    @Composable
+    private fun StatusDot(color: UiColor) {
+        Box(Modifier.size(9.dp).background(color, CircleShape))
     }
 
     @Composable
@@ -945,19 +951,13 @@ class MainActivity : ComponentActivity() {
                             modifier = Modifier.fillMaxSize(),
                             factory = { PreviewView(it, service) },
                         )
-                        Text(
-                            "源画面 ${state.width}×${state.height}",
-                            modifier = Modifier.align(Alignment.TopStart).padding(start = 12.dp, top = 10.dp),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = UiColor.White.copy(alpha = 0.35f),
-                        )
                         Surface(
                             modifier = Modifier.align(Alignment.TopEnd).padding(10.dp),
                             shape = CircleShape,
                             color = UiColor.Black.copy(alpha = 0.45f),
                         ) {
                             Text(
-                                if (state.outputRunning) "投送中" else "未投送",
+                                if (state.outputRunning) "投屏中" else "未投屏",
                                 Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = UiColor.White.copy(alpha = 0.92f),
@@ -1017,17 +1017,16 @@ class MainActivity : ComponentActivity() {
                     shape = RoundedCornerShape(16.dp),
                 ) {
                     Text(
-                        if (state.carLifeRunning) "停止 " + (source?.title ?: "车联")
-                        else "启动 " + (source?.title ?: "车联"),
+                        if (state.carLifeRunning) "停止投屏" else "启动投屏",
                         style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 }
                 if (!state.carLifeRunning) {
                     Text(
-                        "默认把当前 Wi-Fi 当作仪表；要换仪表就扫码连接它的热点。",
+                        "自动检测当前 Wi-Fi 上的仪表；换仪表请扫码。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (state.wifiReady) {
+                    if (state.wifiReady && !state.dashboardReachable) {
                         NetworkStatus.carWifiWarning(this@MainActivity)?.let { warning ->
                             Text(
                                 warning,
@@ -1052,7 +1051,7 @@ class MainActivity : ComponentActivity() {
                             modifier = Modifier.weight(1f).height(48.dp),
                             shape = RoundedCornerShape(14.dp),
                         ) {
-                            Text("打开车联")
+                            Text("车联设置")
                         }
                     }
                 } else if (!state.carLifeFirstFrame) {
@@ -1066,26 +1065,32 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-        }
-
-        Card {
-            Item("仪表", when {
-                state.instrumentReady -> "仪表已就绪"
-                state.outputRunning -> "正在连接仪表…"
-                state.connecting -> "正在连接 Wi-Fi…"
-                state.wifiReady -> "已加入 Wi-Fi，等待仪表"
-                else -> state.connection
-            })
-            if (!state.wifiReady && !state.connecting) {
-                Separator()
-                Item("连接当前 Wi-Fi 上的仪表", "已加入仪表热点时点这里") { service.connectWifi() }
+            Separator()
+            val reachable = state.instrumentReady || state.dashboardReachable
+            val dotColor = when {
+                reachable -> MaterialTheme.colorScheme.tertiary
+                state.wifiReady -> UiColor(0xFFE0A100)
+                else -> MaterialTheme.colorScheme.outlineVariant
             }
+            val wifiLabel = state.wifiName.ifBlank { "当前 Wi-Fi" }
+            Item(
+                "状态",
+                when {
+                    state.instrumentReady -> "$wifiLabel · 投屏中 · 仪表已连接"
+                    state.dashboardReachable -> "$wifiLabel · 仪表 Wi-Fi 已连接 · 等待投屏"
+                    state.outputRunning -> "$wifiLabel · 正在连接仪表…"
+                    state.connecting -> "正在连接 Wi-Fi…"
+                    state.wifiReady -> "$wifiLabel · 仪表 10930 未响应"
+                    else -> state.connection
+                },
+                trailing = { StatusDot(dotColor) },
+            )
             if (state.wifiReady) {
                 Separator()
                 Item("断开仪表", null) { service.disconnect() }
                 Separator()
                 Item(
-                    if (state.outputRunning) "停止投送" else "投送到仪表",
+                    if (state.outputRunning) "停止投屏" else "投屏到仪表",
                     if (state.instrumentReady) "进行中" else if (state.outputRunning) "正在连接" else null,
                     enabled = state.carLifeRunning || state.outputRunning,
                 ) {
@@ -1101,18 +1106,14 @@ class MainActivity : ComponentActivity() {
     private fun Settings(
         state: ProjectionState,
         idle: Boolean,
-        accelerated: Boolean,
         onScan: () -> Unit,
         onDiagnose: () -> Unit,
-        onGuide: () -> Unit,
-        onDonate: () -> Unit,
-        onAccelerated: (Boolean) -> Unit,
+        onAbout: () -> Unit,
         service: ProjectionService?,
         onCheck: () -> Unit,
         checking: Boolean,
         ports: String,
         probing: Boolean,
-        onShow: (String, String, String?) -> Unit,
     ) {
         var editingArea by remember { mutableStateOf(false) }
         Section("连接")
@@ -1145,8 +1146,6 @@ class MainActivity : ComponentActivity() {
                 "只连 Wi-Fi，不启动投屏；连上后回首页点「启动」",
                 enabled = idle,
             ) { onScan() }
-            Separator()
-            Item("连接说明", CarLifeSource.primary(this@MainActivity)?.title ?: "按手机品牌") { onGuide() }
         }
 
         Card {
@@ -1170,8 +1169,7 @@ class MainActivity : ComponentActivity() {
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             Text(
-                                "自动 = 当前 Wi-Fi 的网关。若仪表不在网关地址（探测 10930 一直 ECONNREFUSED），" +
-                                    "就在这里手填仪表 IP。",
+                                "留空自动用网关；探测不到仪表时再手填。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -1186,12 +1184,6 @@ class MainActivity : ComponentActivity() {
                     dismissButton = { TextButton(onClick = { ipEdit = null }) { Text("取消") } },
                 )
             }
-            Separator()
-            Item(
-                "探测车机尺寸",
-                state.dashProbeResult.ifBlank { "不知道 CarLife 填多少时点一次" },
-                enabled = service != null && !state.carLifeRunning,
-            ) { service?.probeDashboardSize() }
         }
 
         Section("画面")
@@ -1222,12 +1214,6 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            Separator()
-            Item(
-                "显示区域",
-                if (state.outputArea.isEmpty()) "默认（无留白）" else state.outputArea.encode(),
-                enabled = service != null && !state.outputRunning,
-            ) { editingArea = true }
             Text(
                 "源 ${state.width}×${state.height} · 仪表 ${state.dashWidth}×${state.dashHeight}",
                 Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
@@ -1251,8 +1237,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             Text(
-                "车机没声音时，可强制手机扬声器或蓝牙耳机。前提是车机仍把 CarLife 音频发给手机；" +
-                    "如果车机设置里关闭了「互联音频」，日志会显示音频收到 0 包，这里也放不出声音。",
+                "车机没声音时可强制外放或耳机；关闭「互联音频」则没有音频可放。",
                 Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1270,7 +1255,7 @@ class MainActivity : ComponentActivity() {
             }
             Item(
                 "省电策略",
-                "设为无限制",
+                "防止后台被系统杀掉（设为无限制）",
                 onClick = {
                     val intent = Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
                         .setData(android.net.Uri.parse("package:" + packageName))
@@ -1284,43 +1269,39 @@ class MainActivity : ComponentActivity() {
                     }
                 },
             )
-            Separator()
-            Item("清除学习尺寸", "当前：${state.learned.ifBlank { "暂无" }}；清除后下次按默认尺寸申请", enabled = service != null && state.learned.isNotBlank() && idle) {
-                service?.clearLearned()
-            }
         }
 
         Section("更新")
         Card {
-            Item(
-                "GitHub 加速",
-                if (accelerated) "已开启" else "直连",
-                trailing = { Switch(accelerated, onCheckedChange = onAccelerated) },
-            )
-            Separator()
             Item(if (checking) "正在检查…" else "检查更新", enabled = !checking) { onCheck() }
         }
 
-        Section("诊断")
+        Section("高级与诊断")
         Card {
             Item("车联诊断", if (probing) "探测中…" else ports, enabled = !probing && !state.carLifeRunning) { onDiagnose() }
+            Separator()
+            Item(
+                "探测车机尺寸",
+                state.dashProbeResult.ifBlank { "不知道 CarLife 填多少时点一次" },
+                enabled = service != null && !state.carLifeRunning,
+            ) { service?.probeDashboardSize() }
+            Separator()
+            Item(
+                "显示区域",
+                if (state.outputArea.isEmpty()) "默认（无留白）" else state.outputArea.encode(),
+                enabled = service != null && !state.outputRunning,
+            ) { editingArea = true }
+            Separator()
+            Item(
+                "清除学习尺寸",
+                "当前：${state.learned.ifBlank { "暂无" }}；清除后下次按默认尺寸申请",
+                enabled = service != null && state.learned.isNotBlank() && idle,
+            ) { service?.clearLearned() }
         }
 
         Section("关于")
         Card {
-            Item("版本", BuildConfig.VERSION_NAME) {
-                onShow(
-                    "关于 " + Brand.NAME,
-                    "${Brand.NAME} · 基于 CarWithin 修改 · AGPL-3.0\n本田仪表投屏，需要手机端有 CarLife 内核的车联 App。",
-                    null,
-                )
-            }
-            Separator()
-            Item("捐赠支持开发", "请作者喝杯咖啡") { onDonate() }
-            Separator()
-            Item("GitHub 项目", "打开") { open(AndroidUpdates.REPO) }
-            Separator()
-            Item("抖音", Brand.DOUYIN_NAME) { openDouyin() }
+            Item("关于", "版本 " + BuildConfig.VERSION_NAME) { onAbout() }
         }
 
         Text(
@@ -1341,6 +1322,31 @@ class MainActivity : ComponentActivity() {
                     editingArea = false
                 },
             )
+        }
+    }
+
+    // ------------------------------------------------------------------ 关于
+
+    @Composable
+    private fun About(onDonate: () -> Unit) {
+        Card {
+            Item("版本", BuildConfig.VERSION_NAME)
+            Separator()
+            Item("HondaDash", "基于 CarWithin 修改 · AGPL-3.0")
+            Separator()
+            Text(
+                "本田仪表投屏，需要手机端有 CarLife 内核的车联 App。",
+                Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Card {
+            Item("捐赠支持开发", "请作者喝杯咖啡") { onDonate() }
+            Separator()
+            Item("GitHub 项目", "打开") { open(AndroidUpdates.REPO) }
+            Separator()
+            Item("抖音", Brand.DOUYIN_NAME) { openDouyin() }
         }
     }
 
@@ -1443,7 +1449,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Logs(state: ProjectionState, service: ProjectionService?) {
         Card {
-            Item("导出为文件", "分享", enabled = service != null) { service?.exportDiagnostics() }
+            Item("导出诊断日志", null, enabled = service != null) { service?.exportDiagnostics() }
             Separator()
             Item("清空日志", null, enabled = service != null) { service?.clearLogs() }
         }
@@ -1454,9 +1460,17 @@ class MainActivity : ComponentActivity() {
                     Text("暂无日志", style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
-                    state.logs.forEach {
-                        Text(it, style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    state.logs.takeLast(200).forEach {
+                        val color = when {
+                            it.contains("失败") || it.contains("异常") || it.contains("错误") ||
+                                it.contains("不可用") || it.contains("超时") ||
+                                it.contains("断开") || it.contains("拒绝") -> MaterialTheme.colorScheme.error
+                            it.contains("成功") || it.contains("通过") || it.contains("就绪") ||
+                                it.contains("已连接") || it.contains("全部连通") ||
+                                it.contains("运行中") -> MaterialTheme.colorScheme.tertiary
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = color)
                     }
                 }
             }
