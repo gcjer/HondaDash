@@ -2,16 +2,74 @@
 
 [简体中文](README.md) · **English**
 
-HondaDash runs the phone's **CarLife engine locally** (the CarLife core inside Xiaomi CarWith, Honor CarConnect, vivo Jovi InCar, OPPO Car+, or the standalone Baidu CarLife+ app), mirrors that screen to a **Honda instrument cluster** over the instrument's own Wi-Fi hotspot, and sends dashboard touches back. It can also **scan the instrument's Wi-Fi QR code and start projecting in one step**.
+[Website](https://hondadash.us) · [Download](https://hondadash.us/download/) · [GitHub Releases](https://github.com/gcjer/HondaDash/releases)
 
-It is the **Honda-only fork** of the Android app in [CarWithin](https://github.com/xmz28/CarWithin). Only the Honda PXC (EasyConn) channel is kept — ninebot, Tailing, ZEEHO and all Wi-Fi Direct code have been removed. Output choices: **Wuyang-Honda** (480×624 cap for NWF125) and **Sundiro Honda** (size follows the instrument).
+HondaDash sends the phone's navigation and music to a **Honda instrument cluster**. It runs on the phone, needs no root, and works with the CarLife engine already built into many phones.
 
-> Licensed **AGPL-3.0**, inherited from upstream. If you distribute a modified build you must also publish the complete corresponding source under AGPL-3.0. See [UPSTREAM.md](UPSTREAM.md).
+<a href="https://hondadash.us"><img src="docs/screenshots/website-home.webp" alt="HondaDash website" width="100%"></a>
 
-- App id `com.hondadash.app`, minSdk 26, JDK 21, Android SDK 37.
-- Build: `./gradlew testDebugUnitTest lintDebug assembleDebug assembleRelease`
-- Release: bump `versionCode`/`versionName`, commit, `git tag vX.Y.Z && git push --tags`. CI uploads the signed APK and `update.json`.
-- Quick start: tap **扫码连仪表 Wi-Fi 并投屏** on the home screen → scan the QR shown by the instrument → confirm → connect and project.
-- Manual start: join the instrument hotspot in system Wi-Fi → tap **启动 <source>** → open the vendor's wireless-connection page when prompted.
-- Source selection: automatic by phone brand (Xiaomi→CarWith, Honor→Honor CarConnect, vivo→Jovi InCar, OPPO/OnePlus/realme→Car+, otherwise Baidu CarLife+), or pick one manually on the home screen or under *Settings → 车联*.
-- Branding knobs: [BRANDING.md](BRANDING.md). Honda protocol notes: [docs/HONDA-ADAPTATION.md](docs/HONDA-ADAPTATION.md).
+<p align="center"><sub><a href="https://hondadash.us">hondadash.us</a> · the website covers Android and iOS; this repository is the Android app</sub></p>
+
+- **Sources:** OPPO / OnePlus / realme Smart Car (Car+), Xiaomi CarWith, HONOR CarConnect, vivo Jovi InCar, or the standalone Baidu CarLife+ app.
+- **Output:** Honda PXC / EasyConn clusters (10920 / 10921 / 10922 / 10930).
+- **Control:** mirror, touch back, reconnect, and display-area calibration.
+
+<table>
+  <tr>
+    <td><img src="docs/screenshots/dashboard-nav-music.webp" alt="Navigation and music" width="360"></td>
+    <td><img src="docs/screenshots/dashboard-map.webp" alt="Navigation on the cluster" width="360"></td>
+    <td><img src="docs/screenshots/dashboard-night.webp" alt="Night navigation" width="360"></td>
+  </tr>
+</table>
+
+Photos from real bikes. More on the [website](https://hondadash.us).
+
+## Features
+
+- Multi-vendor source selection, automatic by phone brand.
+- QR Wi-Fi helper: read SSID/password, copy it, open system Wi-Fi; scanning does not guarantee auto-connect.
+- Uses the current Wi-Fi as the cluster by default; automatic CarLife port detection.
+- Automatic reconnect and CarWith connection retries.
+- Display-area calibration with touch mapping.
+- CarLife PCM/AAC audio playback through the current audio output.
+- Learned cluster size reused on the next session.
+- In-app update check on every launch with update / later / ignore-this-build.
+- Exportable diagnostics.
+
+## Supported phones
+
+| Phone | App | Status |
+|---|---|---|
+| OPPO / OnePlus / realme | Smart Car (Car+) | ✅ Verified |
+| Xiaomi / Redmi / POCO | CarWith | ✅ Integrated; some versions need Baidu CarLife |
+| HONOR | Honor CarConnect | ✅ Integrated; more device testing welcome |
+| vivo / iQOO | Jovi InCar | ✅ Integrated; more device testing welcome |
+| Any Android | Baidu CarLife+ | ✅ Fallback |
+| Huawei | HiCar | ❌ Private protocol + certified SDK |
+
+Check **Settings → Diagnostics → CarLife diagnostics** for **7/7** ports after opening the phone's wireless CarLife page.
+
+## Quick start
+
+1. Put the cluster into phone-link / projection mode.
+2. Join the cluster hotspot (scan the QR to read the Wi-Fi info, or use system Wi-Fi).
+3. Open the phone's car app and start its wireless CarLife connection.
+4. Return to HondaDash and tap **Start**.
+
+Per-brand steps are in **Settings → Connection → Connection guide**.
+
+## Build
+
+Requires **JDK 21** and **Android SDK 37**:
+
+```bash
+export ANDROID_HOME=/path/to/android-sdk
+export JAVA_HOME=/path/to/jdk-21
+./gradlew testDebugUnitTest lintDebug assembleDebug assembleRelease
+```
+
+APKs: `app/build/outputs/apk/debug/app-debug.apk` and `app/build/outputs/apk/release/app-release.apk`.
+
+## License
+
+AGPL-3.0. Based on [CarWithin](https://github.com/xmz28/CarWithin); see [UPSTREAM.md](UPSTREAM.md) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Honda is a trademark of its owner; this is an unofficial personal project.
