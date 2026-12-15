@@ -184,6 +184,14 @@ public final class CarLifeLink {
     private volatile boolean touchThreadStarted;
     private volatile String lastStep = "刚连上";
     private int cmdLogCount;
+    /** 手机端宿主协议特征（CarWith 4.1 + 延后开通道 + 官方设备信息）。 */
+    private int protocolMinor;
+    private boolean deferredChannels;
+    private boolean officialDeviceInfo;
+    private volatile boolean cmdLoopStarted;
+    private volatile boolean versionSent;
+    private static final long CHANNEL_WAIT_MS = 2000L;
+    private volatile int generation;
     private final AtomicLong videoBytes = new AtomicLong();
     private final AtomicLong videoFrames = new AtomicLong();
 
@@ -192,6 +200,16 @@ public final class CarLifeLink {
         this.reqWidth = width;
         this.reqHeight = height;
         this.reqFps = fps;
+    }
+
+    /**
+     * 手机端宿主协议特征。默认保持 OPPO 验证过的行为（4.0、一次开七通道、旧设备信息布局）；
+     * 小米 CarWith 需要 4.1、等 HU 版本后再开放 VIDEO..DATA，并使用官方设备信息字段。
+     */
+    public void configureHost(int protocolMinor, boolean deferredChannels, boolean officialDeviceInfo) {
+        this.protocolMinor = protocolMinor;
+        this.deferredChannels = deferredChannels;
+        this.officialDeviceInfo = officialDeviceInfo;
     }
 
     public boolean getChannelsConnected() { return running && !closed && sockets.size() == Channel.values().length; }
@@ -302,43 +320,80 @@ public final class CarLifeLink {
         int candidate = 0;
         while (running && !closed) {
             attempt++;
+            String host = hosts.get(candidate++ % hosts.size());
             try {
-                closeSockets();
-                String host = hosts.get(candidate++ % hosts.size());
-                InetAddress loopback = InetAddress.getByName(host);
-                Socket cmd = open(loopback, Channel.CMD, deadline, 500);
+                abandonAttempt();
+                InetAddress addr = InetAddress.getByName(host);
+                Socket cmd = open(addr, Channel.CMD, deadline, 500);
                 install(Channel.CMD, cmd);
                 state("CarLife 正式连接地址=" + host);
-                for (Channel ch : Channel.values()) {
-                    if (ch == Channel.CMD) {
-                        continue;
+                if (deferredChannels) {
+                    // CarWith 在收到 HU 版本前不会监听 VIDEO..DATA：先在 CMD 完成版本协商。
+                    sendVersion();
+                    startCmdLoop();
+                    openRemaining(addr, deadline);
+                } else {
+                    for (Channel ch : Channel.values()) {
+                        if (ch == Channel.CMD) {
+                            continue;
+                        }
+                        install(ch, open(addr, ch, deadline, 800));
                     }
-                    install(ch, open(loopback, ch, deadline, 800));
                 }
                 state("七个通道全部连通");
                 d("七个通道全部连通（第 " + attempt + " 次尝试）");
                 startThreads();
                 return;
             } catch (SocketTimeoutException e) {
-                closeSockets();
+                abandonAttempt();
                 if (System.nanoTime() > deadline) {
-                    closed = true;
                     state("等待手机端监听超时");
-                    d("等待 127.0.0.1 端口超时（" + deadlineMs + "ms）");
-                    callback.onClosed("等待手机端监听超时");
+                    d("等待手机端端口超时（" + deadlineMs + "ms）");
+                    close("等待手机端监听超时");
                     return;
                 }
             } catch (ConnectException e) {
-                closeSockets();
+                abandonAttempt();
                 if (attempt == 1 || attempt % 5 == 0) {
                     state("等待手机端监听（第 " + attempt + " 次尝试）");
                     d("端口未监听，重试中：第 " + attempt + " 次");
                 }
                 sleep(400);
             } catch (IOException e) {
-                closeSockets();
+                abandonAttempt();
                 d("连接异常：" + e);
                 sleep(400);
+            }
+        }
+    }
+
+    /** 延后开通道：每个通道最多等 CHANNEL_WAIT_MS，失败就放弃本轮重试。 */
+    private void openRemaining(InetAddress addr, long deadline) throws IOException {
+        for (Channel ch : Channel.values()) {
+            if (ch == Channel.CMD) {
+                continue;
+            }
+            long channelDeadline = Math.min(deadline, System.nanoTime() + CHANNEL_WAIT_MS * 1_000_000L);
+            boolean announced = false;
+            while (true) {
+                if (!running || closed) {
+                    throw new IOException("会话已停止");
+                }
+                try {
+                    install(ch, open(addr, ch, channelDeadline, 500));
+                    break;
+                } catch (SocketTimeoutException e) {
+                    if (System.nanoTime() >= deadline) {
+                        throw e;
+                    }
+                    throw new IOException("等待手机开通 " + ch + " 通道超时（" + CHANNEL_WAIT_MS + "ms）");
+                } catch (ConnectException e) {
+                    if (!announced) {
+                        announced = true;
+                        state("等待手机开放 " + ch + " 通道");
+                    }
+                    sleep(300);
+                }
             }
         }
     }
@@ -374,20 +429,44 @@ public final class CarLifeLink {
     }
 
     private void startThreads() {
-        daemon("carlife-cmd", () -> readLoop(Channel.CMD));
-        daemon("carlife-video", () -> readLoop(Channel.VIDEO));
+        startCmdLoop();
+        int gen = generation;
+        Socket video = sockets.get(Channel.VIDEO);
+        daemon("carlife-video", () -> readLoop(Channel.VIDEO, video, gen));
         for (Channel ch : new Channel[]{Channel.MEDIA, Channel.TTS, Channel.VR, Channel.DATA}) {
-            daemon("carlife-" + ch.name().toLowerCase(), () -> readLoop(ch));
+            Socket socket = sockets.get(ch);
+            daemon("carlife-" + ch.name().toLowerCase(), () -> readLoop(ch, socket, gen));
         }
-        // 车机先发版本协商
-        daemon("carlife-hello", () -> {
-            sleep(120);
-            try {
-                sendCmd(MSG_VERSION, new Proto.Writer().int32(1, 4).int32(2, 0).toByteArray());
-            } catch (IOException e) {
-                d("发送版本协商失败：" + e);
-            }
-        });
+        // 车机先发版本协商；延后开通道的路径已经在 CMD 上发过，不能重发。
+        if (!versionSent) {
+            daemon("carlife-hello", () -> {
+                sleep(120);
+                try {
+                    sendVersion();
+                } catch (IOException e) {
+                    d("发送版本协商失败：" + e);
+                }
+            });
+        }
+    }
+
+    private void startCmdLoop() {
+        if (cmdLoopStarted) {
+            return;
+        }
+        cmdLoopStarted = true;
+        int gen = generation;
+        Socket socket = sockets.get(Channel.CMD);
+        daemon("carlife-cmd", () -> readLoop(Channel.CMD, socket, gen));
+    }
+
+    /** 每次连接尝试最多发送一次 HU 版本协商。 */
+    private void sendVersion() throws IOException {
+        if (versionSent) {
+            return;
+        }
+        versionSent = true;
+        sendCmd(MSG_VERSION, new Proto.Writer().int32(1, 4).int32(2, protocolMinor).toByteArray());
     }
 
     static String nameOf(int id) {
@@ -425,22 +504,37 @@ public final class CarLifeLink {
 
     // ------------------------------------------------------------ 读循环
 
-    private void readLoop(Channel ch) {
+    private void readLoop(Channel ch, Socket socket, int attemptGeneration) {
+        if (socket == null) {
+            return;
+        }
         String why = "手机端关闭了" + ch + "通道";
-        try (InputStream in = sockets.get(ch).getInputStream()) {
-            while (running && !closed) {
+        try (InputStream in = socket.getInputStream()) {
+            while (running && !closed && attemptGeneration == generation) {
                 Frame f = readFrame(in, ch);
                 if (f == null) {
                     break;
                 }
-                dispatch(f);
+                if (ch == Channel.CMD) {
+                    synchronized (this) {
+                        if (closed || attemptGeneration != generation) {
+                            return;
+                        }
+                        dispatch(f);
+                    }
+                } else {
+                    dispatch(f);
+                }
             }
         } catch (java.net.SocketException e) {
-            why = ch + " 通道连接异常（" + e.getMessage() + "）";
+            why = ch + " 通道被本端关闭（" + e.getMessage() + "）";
         } catch (Exception e) {
             why = ch + " 通道异常：" + e;
         }
-        if (!closed) {
+        synchronized (this) {
+            if (closed || attemptGeneration != generation) {
+                return;
+            }
             d("通道结束：" + why);
             if (ch == Channel.VIDEO) {
                 close("视频通道断开：" + why);
@@ -678,23 +772,55 @@ public final class CarLifeLink {
     private void askContentEncryption() {
         try {
             Proto.Writer feature = new Proto.Writer().str(1, "CONTENT_ENCRYPTION").int32(2, 1);
-            Proto.Writer body = new Proto.Writer().int32(1, 1).message(2, feature.toByteArray());
+            // CarWith 会按自己的分辨率策略改画布（1024×608 → 1024×576）；声明关闭分辨率选项后，
+            // 0x18007 请求的画布才会被原样接受。
+            Proto.Writer resolution = officialDeviceInfo
+                    ? new Proto.Writer().str(1, "DISABLE_RESOLUTION_OPTION").int32(2, 1)
+                    : null;
+            Proto.Writer body = new Proto.Writer().int32(1, resolution == null ? 1 : 2)
+                    .message(2, feature.toByteArray());
+            if (resolution != null) {
+                body.message(2, resolution.toByteArray());
+            }
             sendCmd(MSG_FEATURES, body.toByteArray());
-            state("已声明内容加密能力");
-            d("特征声明：CONTENT_ENCRYPTION=1（对比参考实现还有 I_FRAME_INTERVAL / "
-                    + "CONNECT_TYPE / DISABLE_RESOLUTION_OPTION，暂未启用以免影响已通的链路）");
+            state(resolution == null ? "已声明内容加密能力" : "已声明内容加密与固定分辨率能力");
+            d("特征声明：CONTENT_ENCRYPTION=1"
+                    + (resolution == null ? "" : " / DISABLE_RESOLUTION_OPTION=1"));
         } catch (IOException e) {
             d("发送能力声明失败：" + e);
         }
     }
 
+    /**
+     * HU 设备信息（0x18003）。旧格式字段含义与官方 CarlifeDeviceInfo 不一致，OPPO Car+ 不校验；
+     * CarWith 会读官方字段号，因此只在 officialDeviceInfo 宿主上发送官方布局。
+     */
     private byte[] receiverInfo() {
+        if (!officialDeviceInfo) {
+            return new Proto.Writer()
+                    .str(1, "Android")
+                    .str(2, android.os.Build.MANUFACTURER)
+                    .str(3, android.os.Build.MODEL)
+                    .str(4, String.valueOf(android.os.Build.VERSION.SDK_INT))
+                    .str(5, "CarLocal")
+                    .toByteArray();
+        }
         return new Proto.Writer()
                 .str(1, "Android")
-                .str(2, android.os.Build.MANUFACTURER)
-                .str(3, android.os.Build.MODEL)
-                .str(4, String.valueOf(android.os.Build.VERSION.SDK_INT))
-                .str(5, "CarLocal")
+                .str(2, android.os.Build.BOARD)
+                .str(3, android.os.Build.BOOTLOADER)
+                .str(4, android.os.Build.BRAND)
+                .str(5, android.os.Build.CPU_ABI)
+                .str(6, android.os.Build.CPU_ABI2)
+                .str(7, android.os.Build.DEVICE)
+                .str(8, android.os.Build.DISPLAY)
+                .str(9, android.os.Build.FINGERPRINT)
+                .str(10, android.os.Build.HARDWARE)
+                .str(11, android.os.Build.HOST)
+                .str(12, "carlocal")
+                .str(13, android.os.Build.MANUFACTURER)
+                .str(14, android.os.Build.MODEL)
+                .str(15, android.os.Build.PRODUCT)
                 .toByteArray();
     }
 
@@ -945,9 +1071,51 @@ public final class CarLifeLink {
         }
         closed = true;
         running = false;
+        generation++;
         closeSockets();
         d("会话结束：" + reason);
         callback.onClosed(reason);
+    }
+
+    /**
+     * 放弃本轮连接尝试但不结束会话：旧读线程通过 generation 发现失效后安静退出，
+     * 下一轮重试从干净的握手状态开始。
+     */
+    private synchronized void abandonAttempt() {
+        if (closed) {
+            return;
+        }
+        generation++;
+        closeSockets();
+        cmdLoopStarted = false;
+        versionSent = false;
+        versionMatched = false;
+        mdInfoSeen = false;
+        challengeIssued = false;
+        phoneVerified = false;
+        eligible = true;
+        encryptionAsked = false;
+        aesAckSent = false;
+        mdEncryptReady = false;
+        videoInitSent = false;
+        videoStarted = false;
+        mdBrand = "";
+        mdModel = "";
+        mdSdk = "";
+        challengeHex = "";
+        rsaKeyPair = null;
+        aesKey = null;
+        encryptionOn = false;
+        decryptFallbacks = 0;
+        mediaPayload.reset();
+        ttsPayload.reset();
+        while (videoInitReplies.poll() != null) {
+            // 丢弃上一轮残留的画布回包
+        }
+        canvasWidth = 0;
+        canvasHeight = 0;
+        canvasFps = 0;
+        lastStep = "刚连上";
     }
 
     private void closeSockets() {

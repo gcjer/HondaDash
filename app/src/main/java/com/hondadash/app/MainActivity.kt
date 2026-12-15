@@ -1,19 +1,28 @@
 package com.hondadash.app
 
 import android.app.Activity
+import android.app.ActivityManager
+import android.app.ActivityOptions
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.graphics.Bitmap
+import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.view.MotionEvent
+import android.view.PixelCopy
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.ViewConfiguration
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -59,6 +68,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -70,6 +80,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.Icons
@@ -79,6 +90,7 @@ import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -109,6 +121,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.URLEncoder
+import kotlin.math.abs
 
 private const val SUMMARIZE_LIMIT = 220
 
@@ -123,6 +136,9 @@ class MainActivity : ComponentActivity() {
     private var projection by mutableStateOf<ProjectionService?>(null)
     private var bound = false
     private var resumed by mutableStateOf(false)
+    private val navigationPreferences by lazy { getSharedPreferences("projection", MODE_PRIVATE) }
+    private var fullAmapEnabled by mutableStateOf(false)
+    private var unrestricted by mutableStateOf(true)
     /** 同一时刻只观察一个启动请求；停止或换会话后旧观察任务退出。 */
     private var launchWatch: kotlinx.coroutines.Job? = null
     private val sourceLaunchGate = SourceLaunchGate()
@@ -138,6 +154,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        fullAmapEnabled = Build.VERSION.SDK_INT >= 29 && navigationPreferences.getBoolean("full_amap", false)
         enableEdgeToEdge()
         bound = bindService(Intent(this, ProjectionService::class.java), connection, Context.BIND_AUTO_CREATE)
         setContent { HondaDashTheme { Interface() } }
@@ -146,6 +163,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         resumed = true
+        unrestricted = isUnrestricted()
     }
 
     override fun onPause() {
@@ -188,6 +206,7 @@ class MainActivity : ComponentActivity() {
         var qr by remember { mutableStateOf<QrWifi.Wifi?>(null) }
         var qrError by remember { mutableStateOf<String?>(null) }
         var pendingWifi by remember { mutableStateOf<QrWifi.Wifi?>(null) }
+        var askedWifiNamePermission by rememberSaveable { mutableStateOf(false) }
         var diagnosing by remember { mutableStateOf(false) }
         var guide by remember { mutableStateOf<VendorGuide?>(null) }
         var pendingStart by remember { mutableStateOf<Boolean?>(null) }
@@ -196,14 +215,18 @@ class MainActivity : ComponentActivity() {
             val wifi = pendingWifi
             pendingWifi = null
             if (!granted) {
-                qrError = "连接仪表热点需要「附近设备」（Android 13+）或「位置」（Android 10–12）权限。\n" +
-                    "请在系统设置 → 应用 → HondaDash → 权限 里允许后重试。"
+                if (wifi != null) {
+                    qrError = "连接仪表热点需要「附近设备」（Android 13+）或「位置」（Android 10–12）权限。\n" +
+                        "请在系统设置 → 应用 → HondaDash → 权限 里允许后重试。"
+                }
             } else if (wifi != null) {
                 val target = projection
                 if (target == null) qrError = "服务还没准备好，请稍后重试"
                 else {
                     target.connectScanned(wifi)
                 }
+            } else {
+                projection?.refreshDashboardReachability()
             }
         }
 
@@ -283,7 +306,26 @@ class MainActivity : ComponentActivity() {
 
         val service = projection
         val state = service?.state?.collectAsState()?.value ?: ProjectionState()
+
+        // Android 13+ 不授权「附近设备」时，系统会把 SSID 隐藏成 <unknown ssid>。
+        // 连上仪表 Wi-Fi 后申请一次，只影响名称显示，不阻塞投屏。
+        LaunchedEffect(state.wifiReady, state.wifiName) {
+            if (!state.wifiReady || state.wifiName.isNotBlank() || askedWifiNamePermission) return@LaunchedEffect
+            val permission = WifiConnector.requiredPermission() ?: return@LaunchedEffect
+            if (WifiConnector.hasPermission(this@MainActivity)) return@LaunchedEffect
+            askedWifiNamePermission = true
+            wifiPermission.launch(permission)
+        }
         val idle = service != null && !state.carLifeRunning && !state.outputRunning && !state.connecting
+
+        LaunchedEffect(resumed, state.carLifeFirstFrame, state.fullAmapPending) {
+            if (resumed && state.carLifeFirstFrame && state.fullAmapPending && service != null) {
+                // 车联宿主可能在首帧后仍把默认导航切到前面，等 2.5 秒再切手机版高德。
+                delay(2_500)
+                openFullAmap(service, state.width, state.height)
+                service.setFullAmapPending(false)
+            }
+        }
 
         fun startFromUi() {
             val target = service ?: return
@@ -296,7 +338,7 @@ class MainActivity : ComponentActivity() {
                 pendingStart = true
                 guide = VendorGuides.forSender(sender)
             } else {
-                target.startCarLife(withInstrument = true) { openCarLife(this@MainActivity, target) }
+                startLocalCarLife(target, true) { openCarLife(this@MainActivity, target) }
             }
         }
 
@@ -401,6 +443,19 @@ class MainActivity : ComponentActivity() {
             }
         }
         BackHandler(enabled = fullscreen || page != Page.HOME) { back() }
+        val hasModal = detail != null || install != null || qr != null || qrError != null ||
+            launchHint != null || guide != null
+        val previewVisible = fullscreen ||
+            (page == Page.HOME && service != null && state.carLifeRunning && state.carLifeFirstFrame)
+        val preserveVirtualIme = previewVisible && fullAmapEnabled && !hasModal
+        val previewFocusFlag = if (fullscreen) WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            else WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
+        DisposableEffect(preserveVirtualIme, previewFocusFlag) {
+            if (preserveVirtualIme) window.addFlags(previewFocusFlag)
+            onDispose {
+                if (preserveVirtualIme) window.clearFlags(previewFocusFlag)
+            }
+        }
 
         // 首页定时探测仪表 10930，绿点代表端口真的可达。
         LaunchedEffect(page, service, state.instrumentReady) {
@@ -430,7 +485,7 @@ class MainActivity : ComponentActivity() {
                 val width = androidx.compose.ui.unit.min(maxWidth, maxHeight * ratio)
                 Box(
                     Modifier.align(Alignment.Center).width(width).aspectRatio(ratio),
-                ) { AndroidView(modifier = Modifier.fillMaxSize(), factory = { PreviewView(it, service) }) }
+                ) { AndroidView(modifier = Modifier.fillMaxSize(), factory = { previewView(it, service) }) }
                 Row(Modifier.align(Alignment.TopStart).statusBarsPadding().padding(8.dp)) {
                     TextButton(onClick = { fullscreen = false }) { Text("完成", color = UiColor.White) }
                 }
@@ -727,7 +782,7 @@ class MainActivity : ComponentActivity() {
                         markGuideSeen(CarLifeSource.primary(this@MainActivity))
                         if (target != null && withInstrument != null) {
                             pendingStart = null
-                            target.startCarLife(withInstrument = withInstrument) { openCarLife(this@MainActivity, target) }
+                            startLocalCarLife(target, withInstrument) { openCarLife(this@MainActivity, target) }
                         }
                     }) {
                         Text(if (withInstrument != null) "开始连接" else "知道了")
@@ -741,7 +796,7 @@ class MainActivity : ComponentActivity() {
                         guide = null
                         pendingStart = null
                         if (target != null && withInstrument != null) {
-                            target.startCarLife(withInstrument = withInstrument) { openCarLife(this@MainActivity, target) }
+                            startLocalCarLife(target, withInstrument) { openCarLife(this@MainActivity, target) }
                         }
                     }) { Text("不再提示") }
                 },
@@ -949,7 +1004,7 @@ class MainActivity : ComponentActivity() {
                     if (state.carLifeRunning) {
                         AndroidView(
                             modifier = Modifier.fillMaxSize(),
-                            factory = { PreviewView(it, service) },
+                            factory = { previewView(it, service) },
                         )
                         Surface(
                             modifier = Modifier.align(Alignment.TopEnd).padding(10.dp),
@@ -1020,6 +1075,31 @@ class MainActivity : ComponentActivity() {
                         if (state.carLifeRunning) "停止投屏" else "启动投屏",
                         style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 }
+                if (fullAmapEnabled && state.carLifeRunning) {
+                    // 车联宿主可能自己切回桌面，这个按钮可再次把高德手机版切到车机虚拟屏。
+                    FilledTonalButton(
+                        onClick = {
+                            lifecycleScope.launch {
+                                openFullAmap(service, state.width, state.height, resumeExisting = true)
+                            }
+                        },
+                        enabled = state.carLifeFirstFrame,
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        shape = RoundedCornerShape(16.dp),
+                    ) { Text("在车机画面打开高德完整地图") }
+                    if (CarLifeSource.primary(this@MainActivity)?.id == CarWithSender.id) {
+                        Text(
+                            "若导航无语音或没有退出键，请在 CarWith 中将其他地图排在高德前面。无法打开时，先在手机上启动一次高德再试。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (!unrestricted) {
+                        TextButton(onClick = ::openAppDetails, modifier = Modifier.fillMaxWidth()) {
+                            Text("锁屏会断流 · 把省电策略设为「无限制」", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
                 if (!state.carLifeRunning) {
                     Text(
                         "自动检测当前 Wi-Fi 上的仪表；换仪表请扫码。",
@@ -1057,7 +1137,7 @@ class MainActivity : ComponentActivity() {
                 } else if (!state.carLifeFirstFrame) {
                     TextButton(
                         onClick = {
-                            service.reconnectCarLife { openCarLife(this@MainActivity, service) }
+                            reconnectLocalCarLife(service) { openCarLife(this@MainActivity, service) }
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -1220,6 +1300,65 @@ class MainActivity : ComponentActivity() {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+
+        if (Build.VERSION.SDK_INT >= 29) {
+            Section("导航")
+            Card {
+                Item("高德完整地图", if (fullAmapEnabled) "已开启" else "关闭", trailing = {
+                    Switch(fullAmapEnabled, onCheckedChange = { enabled ->
+                        fullAmapEnabled = enabled
+                        if (!enabled) service?.setFullAmapPending(false)
+                        navigationPreferences.edit().putBoolean("full_amap", enabled).apply()
+                    })
+                })
+                if (fullAmapEnabled) {
+                    Separator()
+                    var resolutionMenu by remember { mutableStateOf(false) }
+                    Box {
+                        val currentCanvas = service?.resolvedCanvasFor(state.resolutionMode)
+                        val resolutionLabel = when (state.resolutionMode) {
+                            CarLifeResolutionMode.INSTRUMENT_PROPORTIONAL,
+                            CarLifeResolutionMode.INSTRUMENT_SMOOTH,
+                            CarLifeResolutionMode.PHONE_PROPORTIONAL ->
+                                if (currentCanvas != null)
+                                    "${state.resolutionMode.title}（${currentCanvas.first}×${currentCanvas.second}）"
+                                else state.resolutionMode.title
+                            else -> state.resolutionMode.title
+                        }
+                        Item("画布分辨率", resolutionLabel, enabled = idle) { resolutionMenu = true }
+                        DropdownMenu(resolutionMenu, { resolutionMenu = false }) {
+                            CarLifeResolutionMode.entries.forEach { mode ->
+                                val size = service?.resolvedCanvasFor(mode)
+                                val label = when (mode) {
+                                    CarLifeResolutionMode.INSTRUMENT_PROPORTIONAL,
+                                    CarLifeResolutionMode.INSTRUMENT_SMOOTH,
+                                    CarLifeResolutionMode.PHONE_PROPORTIONAL ->
+                                        if (size != null) "${mode.title} · ${size.first}×${size.second}（${mode.note}）"
+                                        else "${mode.title}（${mode.note}）"
+                                    else -> "${mode.title}（${mode.note}）"
+                                }
+                                DropdownMenuItem(text = { Text(label) }, onClick = {
+                                    service?.selectResolutionMode(mode)
+                                    resolutionMenu = false
+                                })
+                            }
+                        }
+                    }
+                    Separator()
+                    Item(
+                        "锁屏继续投屏",
+                        if (unrestricted) "已允许" else "去设置",
+                    ) { openAppDetails() }
+                }
+                Text(
+                    "适用于 OPPO Car+ 与小米 CarWith。启动后在车机画面打开手机版高德；Car+ 点左栏图标可返回当前导航。" +
+                        "小米手机需把本应用「省电策略」设为「无限制」，否则锁屏几秒后系统会冻结本应用，画面停止。",
+                    Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
 
         Section("声音")
@@ -1628,14 +1767,138 @@ class MainActivity : ComponentActivity() {
         getSharedPreferences("projection", MODE_PRIVATE).edit()
             .putBoolean(guideKey(sender), true).apply()
     }
+
+    private fun startLocalCarLife(service: ProjectionService, withInstrument: Boolean, open: () -> Unit) {
+        service.startCarLife(withInstrument) {
+            service.setFullAmapPending(fullAmapEnabled)
+            if (fullAmapEnabled && !unrestricted) {
+                service.record("省电策略未设为无限制，锁屏后 CarLife 会断流")
+            }
+            if (fullAmapEnabled && CarLifeSource.primary(this)?.id == CarWithSender.id) warmUpAmapForXiaomi()
+            open()
+        }
+    }
+
+    private fun reconnectLocalCarLife(service: ProjectionService, open: () -> Unit) {
+        service.reconnectCarLife {
+            service.setFullAmapPending(fullAmapEnabled)
+            if (fullAmapEnabled && !unrestricted) {
+                service.record("省电策略未设为无限制，锁屏后 CarLife 会断流")
+            }
+            if (fullAmapEnabled && CarLifeSource.primary(this)?.id == CarWithSender.id) warmUpAmapForXiaomi()
+            open()
+        }
+    }
+
+    private fun previewView(context: Context, service: ProjectionService) = PreviewView(
+        context, service, { fullAmapEnabled },
+    ) {
+        if (!service.state.value.fullAmapPending) {
+            val state = service.state.value
+            lifecycleScope.launch { openFullAmap(service, state.width, state.height, resumeExisting = true) }
+        }
+    }
+
+    /**
+     * HyperOS 可能拦截跨屏冷启动高德。先拉起高德再立刻回到本应用，保留导航任务，
+     * 等首帧后直接用现有任务切到车机虚拟屏。
+     */
+    private fun warmUpAmapForXiaomi() {
+        val amap = packageManager.getLaunchIntentForPackage("com.autonavi.minimap")
+            ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+            ?: return
+        val self = Intent(this, MainActivity::class.java)
+            .addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NO_ANIMATION,
+            )
+        runCatching { startActivities(arrayOf(amap, self)) }
+    }
+
+    private suspend fun openFullAmap(
+        service: ProjectionService,
+        width: Int,
+        height: Int,
+        resumeExisting: Boolean = false,
+    ) {
+        if (Build.VERSION.SDK_INT < 29 || !fullAmapEnabled) return
+        val xiaomi = CarLifeSource.primary(this)?.id == CarWithSender.id
+        val amap = if (resumeExisting || xiaomi) {
+            // 用启动入口把高德任务切到前面，不结束当前导航。
+            packageManager.getLaunchIntentForPackage("com.autonavi.minimap")
+                ?.addFlags(Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        } else {
+            Intent(Intent.ACTION_VIEW, Uri.parse("androidamap://rootmap?sourceApplication=HondaDash"))
+                .setPackage("com.autonavi.minimap")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (amap == null || amap.resolveActivity(packageManager) == null) {
+            service.record("未安装高德地图（com.autonavi.minimap）")
+            return
+        }
+        val displays = getSystemService(DisplayManager::class.java)
+        val tasks = getSystemService(ActivityManager::class.java)
+        repeat(8) {
+            if (!fullAmapEnabled || !service.state.value.carLifeFirstFrame) return
+            // OPPO Car+ 的虚拟屏名是 Mirage_car_display；小米 CarWith 是 com.miui.carlink。
+            // CarWith 另有更小的卡片地图屏 com.xiaomi.ucar.minimap，用尺寸过滤掉。
+            val target = displays.displays.singleOrNull {
+                it.name in CAR_DISPLAYS &&
+                    it.mode.physicalWidth == width && it.mode.physicalHeight == height
+            }
+            if (target != null) {
+                val id = target.displayId
+                val opened = runCatching {
+                    check(tasks.isActivityStartAllowedOnDisplay(this, id, amap))
+                    startActivity(amap, ActivityOptions.makeBasic().setLaunchDisplayId(id).toBundle())
+                }.isSuccess
+                service.record(
+                    when {
+                        !opened -> "系统暂未允许在车机显示屏打开高德手机版"
+                        resumeExisting -> "已在车机画面打开高德手机版"
+                        else -> "已打开高德手机版 · 搜索目的地后选骑行 → 电动车，或摩托车"
+                    },
+                )
+                return
+            }
+            delay(250)
+        }
+        service.record("未识别到与 CarLife 画面匹配的车机显示屏")
+    }
+
+    /** HyperOS 锁屏几秒后会冻结未设「无限制」的应用，导致 CarLife 视频读取中断。 */
+    private fun isUnrestricted(): Boolean =
+        getSystemService(android.os.PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
+
+    private fun openAppDetails() {
+        runCatching {
+            startActivity(
+                Intent(
+                    android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", packageName, null),
+                ),
+            )
+        }
+    }
 }
 
-private class PreviewView(context: Context, private val service: ProjectionService) :
+private val CAR_DISPLAYS = setOf("Mirage_car_display", "com.miui.carlink")
+
+private class PreviewView(
+    context: Context,
+    private val service: ProjectionService,
+    private val fullAmapEnabled: () -> Boolean,
+    private val openAmap: () -> Unit,
+) :
     SurfaceView(context), SurfaceHolder.Callback {
     private var surface: android.view.Surface? = null
     private var dragging = false
     private var lastX = 0f
     private var lastY = 0f
+    private var dockDown: Pair<Float, Float>? = null
+    private var gesture = 0
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private val ui = Handler(Looper.getMainLooper())
 
     init {
         holder.addCallback(this)
@@ -1650,6 +1913,7 @@ private class PreviewView(context: Context, private val service: ProjectionServi
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
+        gesture++
         cancelTouch()
         surface?.let(service::detachPreview)
         surface = null
@@ -1658,12 +1922,38 @@ private class PreviewView(context: Context, private val service: ProjectionServi
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                gesture++
+                if (fullAmapEnabled() && width > 0 && height > 0 && service.state.value.carLifeFirstFrame &&
+                    AmapDock.isInSlot(event.x / width, event.y / height)
+                ) {
+                    dockDown = event.x to event.y
+                    parent.requestDisallowInterceptTouchEvent(true)
+                    return true
+                }
                 dragging = send(event, MotionEvent.ACTION_DOWN)
                 if (dragging) parent.requestDisallowInterceptTouchEvent(true)
                 return dragging
             }
-            MotionEvent.ACTION_MOVE -> if (dragging) send(event, MotionEvent.ACTION_MOVE)
+            MotionEvent.ACTION_MOVE, MotionEvent.ACTION_POINTER_DOWN -> {
+                val down = dockDown
+                if (down != null) {
+                    if (event.actionMasked == MotionEvent.ACTION_MOVE &&
+                        abs(event.x - down.first) <= touchSlop && abs(event.y - down.second) <= touchSlop
+                    ) return true
+                    dockDown = null
+                    dragging = service.touch(MotionEvent.ACTION_DOWN, down.first / width, down.second / height)
+                }
+                if (dragging && event.actionMasked == MotionEvent.ACTION_MOVE) send(event, MotionEvent.ACTION_MOVE)
+            }
             MotionEvent.ACTION_UP -> {
+                val down = dockDown
+                if (down != null) {
+                    dockDown = null
+                    parent.requestDisallowInterceptTouchEvent(false)
+                    handleDockTap(down, event.x, event.y)
+                    performClick()
+                    return true
+                }
                 if (!dragging) return false
                 send(event, MotionEvent.ACTION_UP)
                 dragging = false
@@ -1681,6 +1971,41 @@ private class PreviewView(context: Context, private val service: ProjectionServi
 
     override fun performClick(): Boolean = super.performClick()
 
+    private fun handleDockTap(down: Pair<Float, Float>, x: Float, y: Float) {
+        val startX = down.first / width
+        val startY = down.second / height
+        val endX = x / width
+        val endY = y / height
+        fun forward() {
+            service.touch(MotionEvent.ACTION_DOWN, startX, startY)
+            service.touch(MotionEvent.ACTION_UP, endX, endY)
+        }
+        if (!AmapDock.isInSlot(endX, endY) ||
+            abs(x - down.first) > touchSlop || abs(y - down.second) > touchSlop
+        ) {
+            forward()
+            return
+        }
+
+        val serial = gesture
+        // 先缩放成固定大小再取像素：解码缓冲尺寸可能与 View 尺寸不同。
+        val pixels = Bitmap.createBitmap(320, 150, Bitmap.Config.ARGB_8888)
+        try {
+            PixelCopy.request(this, pixels, { result ->
+                val isAmap = result == PixelCopy.SUCCESS && AmapDock.matches(
+                    pixels.getPixel(7, 40), pixels.getPixel(10, 44), pixels.getPixel(12, 46),
+                )
+                pixels.recycle()
+                if (gesture == serial && isAttachedToWindow && service.state.value.carLifeFirstFrame) {
+                    if (isAmap && fullAmapEnabled()) openAmap() else forward()
+                }
+            }, ui)
+        } catch (_: IllegalArgumentException) {
+            pixels.recycle()
+            forward()
+        }
+    }
+
     private fun send(event: MotionEvent, action: Int): Boolean {
         if (width <= 0 || height <= 0) return false
         lastX = (event.x / width).coerceIn(0f, 1f)
@@ -1689,6 +2014,10 @@ private class PreviewView(context: Context, private val service: ProjectionServi
     }
 
     private fun cancelTouch() {
+        if (dockDown != null) {
+            dockDown = null
+            parent?.requestDisallowInterceptTouchEvent(false)
+        }
         if (dragging) {
             service.touch(MotionEvent.ACTION_UP, lastX, lastY)
             parent?.requestDisallowInterceptTouchEvent(false)

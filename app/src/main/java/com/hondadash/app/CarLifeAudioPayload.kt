@@ -11,6 +11,11 @@ import javax.crypto.spec.SecretKeySpec
 internal class CarLifeAudioPayload(private val navigation: Boolean) {
     private var encrypted: Boolean? = null
 
+    /** 新的一轮连接从干净的加密状态开始，不能沿用上一轮的判断。 */
+    fun reset() {
+        encrypted = null
+    }
+
     fun decode(id: Int, body: ByteArray, key: ByteArray?): ByteArray {
         val init = if (navigation) 0x40001 else 0x30001
         if (id == init) {

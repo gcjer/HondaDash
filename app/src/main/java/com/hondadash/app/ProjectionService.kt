@@ -7,7 +7,9 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.graphics.Bitmap
+import android.media.AudioAttributes
 import android.os.Binder
+import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -25,6 +27,61 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.util.concurrent.Executors
 
+internal enum class CarLifeResolutionMode(val title: String, val note: String) {
+    INSTRUMENT_PROPORTIONAL("车机等比高清", "默认·按当前仪表比例放大"),
+    INSTRUMENT_SMOOTH("车机等比流畅", "低延迟，适合性能吃紧的手机"),
+    PHONE_PROPORTIONAL("手机等比横屏", "按手机屏幕比例自动适配"),
+    HD_1080("1920×1080", "16:9 1080p"),
+    HD_900("1600×900", "16:9 超清"),
+    HD_720("1280×720", "16:9 偏大字"),
+    SD_480("848×480", "小屏大字"),
+}
+
+private val DEFAULT_CARLIFE_RESOLUTION_MODE = CarLifeResolutionMode.INSTRUMENT_PROPORTIONAL
+
+internal fun proportionalCanvasSize(
+    sourceWidth: Int,
+    sourceHeight: Int,
+    forceLandscape: Boolean,
+    maxLong: Int = 1920,
+    maxShort: Int = 1080,
+): Pair<Int, Int> {
+    val rawW = sourceWidth.coerceAtLeast(1)
+    val rawH = sourceHeight.coerceAtLeast(1)
+    val (w, h) = if (forceLandscape && rawH > rawW) rawH to rawW else rawW to rawH
+    val landscape = w >= h
+    val limitW = if (landscape) maxLong else maxShort
+    val limitH = if (landscape) maxShort else maxLong
+    val scale = minOf(limitW.toDouble() / w, limitH.toDouble() / h)
+    fun align8(value: Double, limit: Int): Int {
+        val rounded = ((value / 8.0) + 0.5).toInt() * 8
+        return rounded.coerceIn(320, limit and -8)
+    }
+    return align8(w * scale, limitW) to align8(h * scale, limitH)
+}
+
+internal fun resolveCarLifeCanvas(
+    mode: CarLifeResolutionMode,
+    dashWidth: Int,
+    dashHeight: Int,
+    phoneWidth: Int,
+    phoneHeight: Int,
+): Pair<Int, Int> = when (mode) {
+    CarLifeResolutionMode.PHONE_PROPORTIONAL ->
+        proportionalCanvasSize(phoneWidth, phoneHeight, forceLandscape = true)
+    CarLifeResolutionMode.INSTRUMENT_SMOOTH -> {
+        val maxLong = maxOf(1104, maxOf(dashWidth, dashHeight)).coerceAtMost(1920)
+        val maxShort = maxOf(720, minOf(dashWidth, dashHeight)).coerceAtMost(1080)
+        proportionalCanvasSize(dashWidth, dashHeight, forceLandscape = false, maxLong = maxLong, maxShort = maxShort)
+    }
+    CarLifeResolutionMode.INSTRUMENT_PROPORTIONAL ->
+        proportionalCanvasSize(dashWidth, dashHeight, forceLandscape = false)
+    CarLifeResolutionMode.HD_1080 -> 1920 to 1080
+    CarLifeResolutionMode.HD_900 -> 1600 to 900
+    CarLifeResolutionMode.HD_720 -> 1280 to 720
+    CarLifeResolutionMode.SD_480 -> 848 to 480
+}
+
 internal data class ProjectionState(
     val source: String = "CarLife 未连接",
     val connection: String = "仪表未连接",
@@ -39,6 +96,8 @@ internal data class ProjectionState(
     val sourceLinked: Boolean = false,
     val connecting: Boolean = false,
     val carLifeRunning: Boolean = false,
+    /** 开启高德完整地图时，首帧后需要把手机版高德切到车机虚拟显示屏。 */
+    val fullAmapPending: Boolean = false,
     /** 是否已经收到第一帧（用于「启动后一直没画面」时显示重连/提示）。 */
     val carLifeFirstFrame: Boolean = false,
     /** CarLife 画面（协商结果）。初始按 CarLife 默认 768×432，避免首页预览先大后小。 */
@@ -61,6 +120,8 @@ internal data class ProjectionState(
     val outputArea: OutputDisplayArea = OutputDisplayArea(),
     /** CarLife 引擎：legacy = 现有 CarLifeLink；carone = 实验性 CarOne 七通道实现。 */
     val carLifeEngine: String = "legacy",
+    /** 开启高德完整地图时请求的画布分辨率档位。 */
+    val resolutionMode: CarLifeResolutionMode = DEFAULT_CARLIFE_RESOLUTION_MODE,
 
     val logs: List<String> = emptyList(),
 )
@@ -135,6 +196,9 @@ class ProjectionService : Service() {
                 dashIp = settings.getString("dash_ip", "") ?: "",
                 outputArea = OutputDisplayArea.decode(settings.getString("output_area", null)),
                 carLifeEngine = settings.getString("carlife_engine", "legacy") ?: "legacy",
+                resolutionMode = CarLifeResolutionMode.entries.find {
+                    it.name == settings.getString("carlife_resolution_mode", null)
+                } ?: DEFAULT_CARLIFE_RESOLUTION_MODE,
                 scale = when (settings.getString("scale", StreamProfile.Scale.FIT.name)) {
                     StreamProfile.Scale.CROP.name -> StreamProfile.Scale.CROP
                     StreamProfile.Scale.CROP_LEFT.name -> StreamProfile.Scale.CROP_LEFT
@@ -391,6 +455,33 @@ class ProjectionService : Service() {
         record("声音输出：" + mode.title + "（" + mode.detail + "）")
     }
 
+    internal fun selectResolutionMode(mode: CarLifeResolutionMode) {
+        if (source != null || output != null) {
+            record("请先停止 CarLife / 投屏，再切换画布分辨率")
+            return
+        }
+        settings.edit().putString("carlife_resolution_mode", mode.name).apply()
+        mutableState.update { it.copy(resolutionMode = mode) }
+        val (w, h) = resolvedCanvasFor(mode)
+        record("高德完整地图画布：" + mode.title + "（${w}×${h}）")
+    }
+
+    internal fun resolvedCanvasFor(mode: CarLifeResolutionMode = state.value.resolutionMode): Pair<Int, Int> {
+        val current = state.value
+        val dm = resources.displayMetrics
+        return resolveCarLifeCanvas(
+            mode,
+            current.dashWidth.coerceAtLeast(1),
+            current.dashHeight.coerceAtLeast(1),
+            dm.widthPixels.coerceAtLeast(1),
+            dm.heightPixels.coerceAtLeast(1),
+        )
+    }
+
+    internal fun setFullAmapPending(pending: Boolean) {
+        mutableState.update { it.copy(fullAmapPending = pending && it.carLifeRunning) }
+    }
+
     internal fun probeDashboardSize() {
         if (source != null || output != null || state.value.connecting) {
             record("请先停止连接 / CarLife / 投屏，再探测车机尺寸")
@@ -497,13 +588,18 @@ class ProjectionService : Service() {
         cancelReconnect()
         keepRunning()
         // 优先按上次学到的车机尺寸申请源画布，减少手机端解码/缩放压力；
-        // 没学过时仍用 CarLife 默认，分辨率最终由车联 App 决定。
+        // 开启高德完整地图时改用高清等比画布，保证虚拟屏能完整显示高德与输入法。
         val remembered = LearnedSizes.lookup(this)
-        val canvasWidth = remembered?.width ?: CARLIFE_DEFAULT_WIDTH
-        val canvasHeight = remembered?.height ?: CARLIFE_DEFAULT_HEIGHT
+        val fullAmap = Build.VERSION.SDK_INT >= 29 && settings.getBoolean("full_amap", false)
+        val (canvasWidth, canvasHeight) = if (fullAmap) {
+            resolvedCanvasFor(state.value.resolutionMode)
+        } else {
+            (remembered?.width ?: CARLIFE_DEFAULT_WIDTH) to (remembered?.height ?: CARLIFE_DEFAULT_HEIGHT)
+        }
         record(
             "向画面源发送端申请画布 ${canvasWidth}×${canvasHeight}" +
-                if (remembered != null) "（按已学习的车机尺寸）" else "（CarLife 默认；连过仪表后按真实尺寸申请）",
+                if (fullAmap) "（高德完整地图 · ${state.value.resolutionMode.title}）"
+                else if (remembered != null) "（按已学习的车机尺寸）" else "（CarLife 默认；连过仪表后按真实尺寸申请）",
         )
         val session: CarLifeEngine = if (state.value.carLifeEngine == "carone") {
             CarOneSession(canvasWidth, canvasHeight, state.value.fps)
@@ -514,7 +610,8 @@ class ProjectionService : Service() {
         autoOutput = withInstrument
         session.attach(previewSurface)
         mutableState.update {
-            it.copy(sessionId = it.sessionId + 1, sourceLinked = false, carLifeRunning = true, carLifeFirstFrame = false, source = "在车联 App 里进入「无线连接」…")
+            it.copy(sessionId = it.sessionId + 1, sourceLinked = false, carLifeRunning = true,
+                carLifeFirstFrame = false, fullAmapPending = false, source = "在车联 App 里进入「无线连接」…")
         }
         // Launch the phone-side app on the UI thread before opening any session sockets.
         beforeConnect()
@@ -569,7 +666,8 @@ class ProjectionService : Service() {
         stopOutput()
         mutableState.update { it.copy(output = "投屏已停止") }
         session.close()
-        mutableState.update { it.copy(sourceLinked = false, carLifeRunning = false, carLifeFirstFrame = false, source = message) }
+        mutableState.update { it.copy(sourceLinked = false, carLifeRunning = false, carLifeFirstFrame = false,
+            fullAmapPending = false, source = message) }
         record(message)
         releaseForegroundIfIdle()
     }
@@ -827,9 +925,19 @@ class ProjectionService : Service() {
         canvasHeight: Int,
         fps: Int,
     ) : CarLifeLink.Callback, H264Decoder.Listener, CarLifeEngine {
-        val link = CarLifeLink(this, canvasWidth, canvasHeight, fps)
+        private val sender = CarLifeSource.primary(this@ProjectionService)
+        val link = CarLifeLink(this, canvasWidth, canvasHeight, fps).apply {
+            sender?.let { configureHost(it.protocolMinor, it.defersChannels, it.officialDeviceInfo) }
+        }
         private val surfaceDecoder = SurfaceAvcDecoder(main)
-        private val audio = CarLifeAudio(this@ProjectionService) { message -> record(message) }
+        private val xiaomi = sender?.id == CarWithSender.id
+        private val audio = CarLifeAudio(
+            this@ProjectionService,
+            excludeFromCapture = xiaomi,
+            mediaUsage = if (xiaomi) AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE
+                else AudioAttributes.USAGE_MEDIA,
+            log = { message -> record(message) },
+        )
         override fun audioDiagnostics(): String = audio.diagnostics()
         override fun setAudioOutput(mode: AudioOutput) = audio.setOutput(mode)
         @Volatile private var instrumentDecoder: H264Decoder? = null
@@ -1093,7 +1201,15 @@ class ProjectionService : Service() {
         private var ttsPayload = CarLifeAudioPayload(true)
         private val frames = AvcStream { annexB, ts, _ -> onAccessUnit(annexB, ts) }
         private val surfaceDecoder = SurfaceAvcDecoder(main)
-        private val audio = CarLifeAudio(this@ProjectionService) { message -> record(message) }
+        private val sender = CarLifeSource.primary(this@ProjectionService)
+        private val xiaomi = sender?.id == CarWithSender.id
+        private val audio = CarLifeAudio(
+            this@ProjectionService,
+            excludeFromCapture = xiaomi,
+            mediaUsage = if (xiaomi) AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE
+                else AudioAttributes.USAGE_MEDIA,
+            log = { message -> record(message) },
+        )
         override fun audioDiagnostics(): String = audio.diagnostics()
         override fun setAudioOutput(mode: AudioOutput) = audio.setOutput(mode)
         @Volatile private var instrumentDecoder: H264Decoder? = null

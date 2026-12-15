@@ -9,6 +9,7 @@ import android.media.AudioManager
 import android.media.AudioTrack
 import android.media.MediaCodec
 import android.media.MediaFormat
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -21,7 +22,12 @@ import java.util.concurrent.atomic.AtomicLong
  * Network callbacks only enqueue messages; format changes and stop/pause cannot release a track
  * while another thread is writing it. Device changes follow Android's selected media output.
  */
-internal class CarLifeAudio(private val context: Context, private val log: (String) -> Unit) {
+internal class CarLifeAudio(
+    private val context: Context,
+    private val excludeFromCapture: Boolean = false,
+    private val mediaUsage: Int = AudioAttributes.USAGE_MEDIA,
+    private val log: (String) -> Unit = {},
+) {
     private val appContext = context.applicationContext
     private val audioManager = appContext.getSystemService(AudioManager::class.java)
     @Volatile private var outputMode = AudioOutput.read(appContext)
@@ -62,7 +68,8 @@ internal class CarLifeAudio(private val context: Context, private val log: (Stri
             if (isTts) TTS_AAC else MEDIA_AAC -> channel.offer(body, true)
             if (isTts) TTS_STOP else MEDIA_STOP -> {
                 log("CarLife 音频 " + (if (isTts) "TTS" else "MEDIA") + "：收到停止包")
-                channel.stop()
+                // TTS 停止包常紧跟最后一个 PCM/AAC 包：先排空尾音；显式暂停仍会立即打断。
+                if (isTts) channel.endPrompt() else channel.stop()
             }
             MEDIA_PAUSE -> if (!isTts) {
                 log("CarLife 音频 MEDIA：收到暂停包")
@@ -87,7 +94,12 @@ internal class CarLifeAudio(private val context: Context, private val log: (Stri
         tts.close()
     }
 
-    private data class Packet(val bytes: ByteArray, val aac: Boolean, val generation: Long)
+    private data class Packet(
+        val bytes: ByteArray,
+        val aac: Boolean,
+        val generation: Long,
+        val endPrompt: Boolean = false,
+    )
 
     private inner class ChannelPlayer(private val navigation: Boolean) {
         private val label = if (navigation) "TTS" else "MEDIA"
@@ -108,17 +120,36 @@ internal class CarLifeAudio(private val context: Context, private val log: (Stri
         private val worker = Thread(::playLoop, "carlife-audio-$label").apply { isDaemon = true; start() }
 
         fun configure(format: CarLifeAudioFormat?) {
+            var changed = false
             synchronized(lock) {
                 if (!running) return
+                if (format == configured) return
                 configured = format
                 invalidateLocked()
+                changed = true
             }
-            if (format == null) warn("等待有效的音频初始化（格式不支持或会话已重置）")
-            else log("CarLife 音频 $label 初始化：${format.rate}Hz ${format.channels}ch ${format.bits}bit")
+            if (format == null) {
+                if (changed) warn("等待有效的音频初始化（格式不支持或会话已重置）")
+            } else log("CarLife 音频 $label 初始化：${format.rate}Hz ${format.channels}ch ${format.bits}bit")
         }
 
         fun stop() {
-            synchronized(lock) { invalidateLocked() }
+            val track = synchronized(lock) {
+                invalidateLocked()
+                publishedTrack
+            }
+            // Pausing unblocks a pending WRITE_BLOCKING before the worker rebuilds/releases.
+            runCatching { track?.pause() }
+        }
+
+        /** 导航提示音结束：把已入队的尾音播完再释放音轨/解码器；显式暂停仍可立即打断。 */
+        fun endPrompt() {
+            if (!navigation) return
+            synchronized(lock) {
+                if (!running) return
+                queue.addLast(Packet(ByteArray(0), false, generation, endPrompt = true))
+                lock.notifyAll()
+            }
         }
 
         private fun invalidateLocked() {
@@ -186,13 +217,19 @@ internal class CarLifeAudio(private val context: Context, private val log: (Stri
             var nextReport = 0L
             var writtenBytes = 0L
             var lastUnderruns = 0
+            var playing = false
+            var lastWriteAt = 0L
+            var promptEnd = false
 
+            runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO) }
             fun current(epoch: Long) = running && generation == epoch
             fun releaseTrack() {
                 val previous = track
                 track = null
                 publishedTrack = null
                 trackFormat = null
+                playing = false
+                lastWriteAt = 0L
                 runCatching { previous?.pause() }
                 runCatching { previous?.flush() }
                 runCatching { previous?.release() }
@@ -224,6 +261,14 @@ internal class CarLifeAudio(private val context: Context, private val log: (Stri
                     lastRouteVersion = routeVersion
                     submixFallbackTried = false
                 }
+                if (!playing) {
+                    if (runCatching { output.play() }.isFailure) {
+                        warn("音轨启动失败")
+                        releaseTrack()
+                        return
+                    }
+                    playing = true
+                }
                 var failure = 0
                 val complete = writeCarLifeAudio(pcm, { current(epoch) }) { offset, count ->
                     output.write(pcm, offset, count, AudioTrack.WRITE_BLOCKING).also { failure = it }
@@ -233,6 +278,7 @@ internal class CarLifeAudio(private val context: Context, private val log: (Stri
                     releaseTrack()
                     return
                 }
+                lastWriteAt = SystemClock.elapsedRealtime()
                 writtenBytes += pcm.size
                 playedBytes.addAndGet(pcm.size.toLong())
                 val now = SystemClock.elapsedRealtime()
@@ -312,7 +358,7 @@ internal class CarLifeAudio(private val context: Context, private val log: (Stri
                         }
                     }
                     // Platform release/stop calls must never hold the socket producer's lock.
-                    if (reset) { releaseTrack(); releaseCodec() }
+                    if (reset) { releaseTrack(); releaseCodec(); promptEnd = false }
                     val next = packet
                     if (next == null) {
                         val decoder = codec
@@ -324,11 +370,33 @@ internal class CarLifeAudio(private val context: Context, private val log: (Stri
                                 releaseTrack(); releaseCodec()
                             }
                         }
+                        // When packets stop arriving, let the AudioTrack buffer drain before pausing.
+                        // This keeps a trailing navigation prompt audible and avoids ACTIVE underruns.
+                        val idle = lastWriteAt > 0 && SystemClock.elapsedRealtime() - lastWriteAt >= 250
+                        if (track != null) {
+                            if (playing && idle) {
+                                val output = track
+                                runCatching { output?.pause() }
+                                playing = false
+                            }
+                            if (promptEnd && !playing && idle) {
+                                releaseTrack()
+                                releaseCodec()
+                                promptEnd = false
+                            }
+                        } else if (promptEnd) {
+                            releaseCodec()
+                            promptEnd = false
+                        }
                         continue
                     }
                     val epoch = next.generation
-                    val format = activeFormat ?: continue
                     if (!current(epoch)) continue
+                    if (next.endPrompt) {
+                        promptEnd = true
+                        continue
+                    }
+                    val format = activeFormat ?: continue
                     try {
                         if (!next.aac) {
                             if (codec != null) releaseCodec()
@@ -392,17 +460,26 @@ internal class CarLifeAudio(private val context: Context, private val log: (Stri
         val encoding = if (format.bits == 8) AudioFormat.ENCODING_PCM_8BIT else AudioFormat.ENCODING_PCM_16BIT
         val minimum = AudioTrack.getMinBufferSize(format.rate, mask, encoding)
         check(minimum > 0) { "音频格式不支持：$format" }
-        val usage = if (navigation) AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE else AudioAttributes.USAGE_MEDIA
+        val usage = if (navigation) AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE else mediaUsage
+        val attributes = AudioAttributes.Builder()
+            .setUsage(usage)
+            .setContentType(if (navigation) AudioAttributes.CONTENT_TYPE_SPEECH else AudioAttributes.CONTENT_TYPE_MUSIC)
+        // 小米 CarWith 会把 USAGE_MEDIA 再次采集回本机混音；禁止采集可避免回声/无声。
+        if (excludeFromCapture && Build.VERSION.SDK_INT >= 29) {
+            attributes.setAllowedCapturePolicy(AudioAttributes.ALLOW_CAPTURE_BY_NONE)
+        }
         val output = AudioTrack.Builder()
-            .setAudioAttributes(AudioAttributes.Builder().setUsage(usage)
-                .setContentType(if (navigation) AudioAttributes.CONTENT_TYPE_SPEECH else AudioAttributes.CONTENT_TYPE_MUSIC).build())
+            .setAudioAttributes(attributes.build())
             .setAudioFormat(AudioFormat.Builder().setEncoding(encoding).setSampleRate(format.rate).setChannelMask(mask).build())
             .setBufferSizeInBytes(maxOf(minimum * 4, format.rate * format.frameBytes / 5))
             .setTransferMode(AudioTrack.MODE_STREAM).build()
         try {
             check(output.state == AudioTrack.STATE_INITIALIZED) { "AudioTrack 未初始化" }
+            if (Build.VERSION.SDK_INT >= 31) {
+                // 短促导航提示音不必等系统再攒满半秒缓冲。
+                runCatching { output.setStartThresholdInFrames(1) }
+            }
             applyOutput(output)
-            output.play()
             return output
         } catch (error: Exception) {
             output.release()

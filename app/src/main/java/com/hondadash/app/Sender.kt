@@ -27,6 +27,11 @@ internal interface Sender {
     /** 命中 Build.BRAND / MANUFACTURER 时排到最前。 */
     val brandKeys: List<String>
 
+    /** 手机端 CarLife 宿主协议特征：OPPO 等默认 4.0，小米 CarWith 4.1 且延后开通道。 */
+    val protocolMinor: Int get() = 0
+    val defersChannels: Boolean get() = false
+    val officialDeviceInfo: Boolean get() = false
+
     fun isInstalled(context: Context): Boolean
 
     /**
@@ -219,12 +224,16 @@ internal object CarWithSender : Sender {
     override val packages = listOf("com.miui.carlink", "com.miui.carwith", "com.xiaomi.carwith")
     override val brandKeys = listOf("xiaomi", "redmi", "poco")
     override val hint = "在小米 CarWith 里进入「CarLife → 无线连接」"
+    // CarWith 4.1：在收到 HU 版本前不开放 VIDEO..DATA；设备信息走官方字段，且需要固定分辨率。
+    override val protocolMinor = 1
+    override val defersChannels = true
+    override val officialDeviceInfo = true
 
-    // HyperOS 上 CarLife*Activity 已不存在（实测报 Unable to find explicit activity class），
-    // UCarConnectInfoActivity 存在；其余 UCar* 是各版本可能的主页/连接页，失败会被忽略。
+    // HyperOS 实测无线 CarLife 界面导出为 CarlifeAdbActivity；UCAR_CONNECT_SETTINGS 在旧版
+    // 只到蓝牙配对页、新版甚至不导出，所以放在后面兜底。其余 UCar* 是各版本可能的主页/连接页。
     private val entries = listOf(
-        // QITOU 实测：CarWith 没有 MAIN/LAUNCHER 入口，但把一级设置页 UCarScreenSettingsActivity
-        // 导出给外部；先开这个页面，用户可以在里面进 CarLife → 无线连接。
+        // CarWith 4.0.23（HyperOS）实测：这个入口直接打开百度 CarLife 无线连接页。
+        "com.miui.carlink.castfwk.usb.CarlifeAdbActivity",
         "com.carwith.launcher.settings.phone.UCarScreenSettingsActivity",
         "com.carwith.launcher.settings.phone.UCarConnectInfoActivity",
         "com.carwith.launcher.settings.phone.UCarSettingsActivity",
@@ -232,7 +241,6 @@ internal object CarWithSender : Sender {
         "com.carwith.launcher.settings.phone.UCarConnectActivity",
         "com.carwith.launcher.settings.phone.UCarHomeActivity",
         // 部分新版本 CarWith 的投屏入口（1.0.18 没有，会自动跳过）
-        "com.miui.carlink.castfwk.usb.CarlifeAdbActivity",
         "com.carwith.launcher.settings.phone.carlife.CarLifeWirelessConnectActivity",
         "com.carwith.launcher.settings.phone.carlife.CarLifeWlanConnectActivity",
         "com.carwith.launcher.settings.phone.carlife.CarLifeConnectActivity",
