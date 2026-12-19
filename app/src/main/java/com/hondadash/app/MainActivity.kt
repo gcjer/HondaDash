@@ -388,7 +388,7 @@ class MainActivity : ComponentActivity() {
                 pendingStart = true
                 guide = VendorGuides.forSender(sender)
             } else {
-                startLocalCarLife(target, true) { openCarLife(this@MainActivity, target) }
+                startLocalCarLife(target, true) { openCarLife(this@MainActivity, target, userInitiated = false) }
             }
         }
 
@@ -573,7 +573,7 @@ class MainActivity : ComponentActivity() {
                                 onOpenCarLife = { openCarLife(this@MainActivity, service) },
                                 onFullscreen = { fullscreen = true },
                                 onReconnect = {
-                                    reconnectLocalCarLife(service) { openCarLife(this@MainActivity, service) }
+                                    reconnectLocalCarLife(service) { openCarLife(this@MainActivity, service, userInitiated = false) }
                                 },
                                 onOpenFullAmap = {
                                     lifecycleScope.launch {
@@ -926,7 +926,7 @@ class MainActivity : ComponentActivity() {
                         markGuideSeen(CarLifeSource.primary(this@MainActivity))
                         if (target != null && withInstrument != null) {
                             pendingStart = null
-                            startLocalCarLife(target, withInstrument) { openCarLife(this@MainActivity, target) }
+                            startLocalCarLife(target, withInstrument) { openCarLife(this@MainActivity, target, userInitiated = false) }
                         }
                     }) {
                         Text(if (withInstrument != null) "开始连接" else "知道了")
@@ -940,7 +940,7 @@ class MainActivity : ComponentActivity() {
                         guide = null
                         pendingStart = null
                         if (target != null && withInstrument != null) {
-                            startLocalCarLife(target, withInstrument) { openCarLife(this@MainActivity, target) }
+                            startLocalCarLife(target, withInstrument) { openCarLife(this@MainActivity, target, userInitiated = false) }
                         }
                     }) { Text("不再提示") }
                 },
@@ -1322,7 +1322,7 @@ class MainActivity : ComponentActivity() {
                 } else if (!state.carLifeFirstFrame) {
                     TextButton(
                         onClick = {
-                            reconnectLocalCarLife(service) { openCarLife(this@MainActivity, service) }
+                            reconnectLocalCarLife(service) { openCarLife(this@MainActivity, service, userInitiated = false) }
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -1833,13 +1833,23 @@ class MainActivity : ComponentActivity() {
      * 所以这里只负责把它们的前台页面拉起来；端口/握手是否对得上，看日志里的
      * `[SENDER] CarLife 端口` 与监听者。
      */
-    private fun openCarLife(activity: Activity, service: ProjectionService) {
+    private fun openCarLife(
+        activity: Activity,
+        service: ProjectionService,
+        userInitiated: Boolean = true,
+    ) {
         val launchState = service.state.value
         if (launchState.sourceLinked || launchState.carLifeFirstFrame) {
             service.record("[SENDER] 车联会话已建立，保持当前连接，不重复拉起")
+            if (userInitiated) {
+                android.widget.Toast.makeText(activity, "车联已连接，正在投屏", android.widget.Toast.LENGTH_SHORT).show()
+            }
             return
         }
-        if (!sourceLaunchGate.allow(android.os.SystemClock.elapsedRealtime())) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val gateAllowed = sourceLaunchGate.allow(now)
+        // 用户明确点击「打开车联 App」时不能被自动启动的节流吞掉，否则看起来像没反应。
+        if (!userInitiated && !gateAllowed) {
             service.record("[SENDER] 刚请求过打开车联，请等待连接完成")
             return
         }
@@ -1866,7 +1876,8 @@ class MainActivity : ComponentActivity() {
             if (chosen != null) {
                 service.record("[SENDER] " + chosen.title + " 已安装但自动打开失败；请在桌面或系统设置里手动打开")
                 android.widget.Toast.makeText(
-                    activity, "请在桌面手动打开 " + chosen.title, android.widget.Toast.LENGTH_LONG,
+                    activity, "无法自动打开 " + chosen.title + "，请从桌面或系统设置手动打开",
+                    android.widget.Toast.LENGTH_LONG,
                 ).show()
             } else {
                 service.record("[SENDER] 没有可打开的车联组件；请安装小米 CarWith、荣耀车联、vivo 智能车载、OPPO Car+ 或百度 CarLife+")
@@ -1874,6 +1885,11 @@ class MainActivity : ComponentActivity() {
             }
         } else {
             service.record("[SENDER] 已请求打开：" + (chosen?.title ?: "车联"))
+            if (userInitiated && chosen != null) {
+                android.widget.Toast.makeText(
+                    activity, "正在打开 " + chosen.title + "…", android.widget.Toast.LENGTH_SHORT,
+                ).show()
+            }
             val sender = chosen
             if (!current.carLifeRunning || current.carLifeFirstFrame) return
             launchWatch = lifecycleScope.launch {

@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
-import android.os.SystemClock
 import java.util.Locale
 
 /**
@@ -216,33 +215,6 @@ internal object Launch {
             log("[SENDER] $label 打不开：" + (failure.message ?: failure.javaClass.simpleName))
             false
         }
-
-    /** 启动前核对组件存在、已启用、已导出且所需权限已授予，避免 startActivity 成功但界面不出现。 */
-    fun startChecked(context: Context, intent: Intent, label: String, log: (String) -> Unit): Boolean {
-        val ok = runCatching {
-            val info = intent.resolveActivityInfo(context.packageManager, 0) ?: return@runCatching false
-            val app = info.applicationInfo
-            info.enabled && info.exported && (app == null || app.enabled) &&
-                (info.permission == null ||
-                    context.checkSelfPermission(info.permission) == PackageManager.PERMISSION_GRANTED)
-        }.getOrDefault(false)
-        if (!ok) {
-            log("[SENDER] $label 不可用（组件不存在、未导出、未启用或无权限）")
-            return false
-        }
-        return start(context, intent, label, log)
-    }
-
-    /** 查询所有有桌面入口的应用（配合 Android 11+ `<queries>` 里的 MAIN/LAUNCHER）。 */
-    fun launcherPackages(context: Context): List<Pair<String, String>> = runCatching {
-        context.packageManager.queryIntentActivities(
-            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0,
-        ).mapNotNull { info ->
-            val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
-            val label = runCatching { info.loadLabel(context.packageManager).toString() }.getOrDefault("")
-            pkg to label
-        }.distinctBy { it.first }
-    }.getOrDefault(emptyList())
 }
 
 /** 小米 CarWith：内置 CarLife 内核，入口在 `com.carwith.launcher.settings.phone.*`。 */
@@ -360,95 +332,65 @@ internal object HonorSender : Sender {
     }
 }
 
-/** vivo / iQOO 智能车载（Jovi InCar）：兼容不同 OriginOS 版本的包名与入口。 */
+/** vivo / iQOO 智能车载（Jovi InCar）：上游 CarWithin 入口优先，旧 HondaDash 入口兜底。 */
 internal object VivoSender : Sender {
     override val id = "vivo"
     override val title = "vivo 智能车载"
-    private val knownPackages = listOf(
-        "com.vivo.carlauncher", "com.vivo.car.networking", "com.vivo.carlink",
-        "com.vivo.car", "com.vivo.incar",
+    override val packages = listOf(
+        "com.vivo.carlauncher", "com.baidu.carlife.vivo",
+        "com.vivo.car.networking", "com.vivo.carlink",
     )
-    override val packages = knownPackages
     override val brandKeys = listOf("vivo", "iqoo")
     override val hint = "在 vivo 智能车载里打开「无线连接 / 开始连接」"
-    private const val VIVO_WLAN_ACTION = "vivo.carlauncher.intent.action.CARLIFE_WLAN"
-    private const val VIVO_WLAN_ACTIVITY = "com.vivo.connectguide.activity.connect.CarLifeWlanConnectActivity"
-    private const val VIVO_SETTINGS_ACTIVITY = "com.vivo.carlauncher.setting.phone.JoviInCarSettingActivity"
+    private const val LAUNCHER = "com.vivo.carlauncher"
 
-    @Volatile private var cachedPackages: List<String>? = null
-    @Volatile private var cachedAt = 0L
-
-    /** 已安装的已知包 + 从桌面入口里按 vivo/iQOO 包名与 Jovi/智能车载标签补捞。 */
-    private fun installedPackages(context: Context): List<String> {
-        val now = SystemClock.elapsedRealtime()
-        cachedPackages?.let { if (now - cachedAt < 2_000) return it }
-        val known = knownPackages.filter { Launch.installed(context, it) }
-        val extra = Launch.launcherPackages(context).filter { (pkg, label) ->
-            val owner = pkg.startsWith("com.vivo.") || pkg.startsWith("com.iqoo.") ||
-                pkg.startsWith("com.vivo.") || pkg.contains(".vivo.")
-            val looksLikeCar = pkg.contains("car") || pkg.contains("drive") ||
-                pkg.contains("incar") || pkg.contains("link") || pkg.contains("launcher")
-            val labelHint = label.lowercase(Locale.ROOT).contains("jovi") ||
-                label.contains("智能车载") || label.contains("InCar") || label.contains("Jovi")
-            owner && (looksLikeCar || labelHint)
-        }.map { it.first }
-        val result = (known + extra).distinct()
-        cachedPackages = result
-        cachedAt = now
-        return result
-    }
-
-    override fun isInstalled(context: Context) = installedPackages(context).isNotEmpty()
-
-    private fun intent(pkg: String, activity: String, action: String? = null): Intent =
-        Intent().setComponent(ComponentName(pkg, activity))
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-            .apply { if (action != null) this.action = action }
+    override fun isInstalled(context: Context) = packages.any { Launch.installed(context, it) }
 
     override fun launch(context: Context, size: Pair<Int, Int>?, log: (String) -> Unit): Boolean {
-        val installed = installedPackages(context)
-        if (installed.isEmpty()) {
-            log("[SENDER] vivo 智能车载未安装")
-            return false
+        if (Launch.installed(context, LAUNCHER)) {
+            // 上游 CarWithin Android 1.2.1 的 vivo 入口顺序。
+            if (Launch.action(
+                    context, LAUNCHER,
+                    "vivo.carlauncher.intent.action.CARLIFE_WLAN", size, log,
+                )
+            ) return true
+            if (Launch.component(
+                    context, LAUNCHER,
+                    "com.vivo.connectguide.activity.connect.CarLifeWlanConnectActivity", size, log,
+                )
+            ) return true
+            if (Launch.action(
+                    context, LAUNCHER,
+                    "vivo.carlauncher.intent.action.WIRELESS_CONNECT_GUIDE", size, log,
+                )
+            ) return true
+            // 旧 HondaDash 的 Jovi InCar 设置首页深链与设置/桌面入口，作为兜底。
+            if (Launch.uri(
+                    context, LAUNCHER,
+                    "carlauncher://com.vivo.carlauncher.settings/joviincar?from=8&usejoviincar=true",
+                    size, log,
+                )
+            ) return true
+            if (Launch.component(
+                    context, LAUNCHER,
+                    "com.vivo.carlauncher.setting.phone.JoviInCarSettingActivity", size, log,
+                )
+            ) return true
+            if (Launch.component(
+                    context, LAUNCHER,
+                    "com.vivo.carlauncher.activity.CarLauncherActivity", size, log,
+                )
+            ) return true
         }
-        val candidates = ArrayList<Pair<Intent, String>>()
-        if ("com.vivo.carlauncher" in installed) {
-            // 一加/OPPO 等机型实测可用的 WLAN 页：显式组件 + CARLIFE_WLAN action 同时带上。
-            candidates += intent("com.vivo.carlauncher", VIVO_WLAN_ACTIVITY, VIVO_WLAN_ACTION) to
-                "com.vivo.carlauncher/$VIVO_WLAN_ACTIVITY（CARLIFE_WLAN）"
-            candidates += intent("com.vivo.carlauncher", VIVO_SETTINGS_ACTIVITY) to
-                "com.vivo.carlauncher/$VIVO_SETTINGS_ACTIVITY"
-            Launch.launcherIntent(context, "com.vivo.carlauncher")?.let {
-                candidates += it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED) to
-                    "com.vivo.carlauncher（启动入口）"
-            }
-            // 旧版本 Jovi InCar 的桌面 Activity / WLAN 页（没有 action 时兜底）。
-            candidates += intent("com.vivo.carlauncher", VIVO_WLAN_ACTIVITY) to
-                "com.vivo.carlauncher/$VIVO_WLAN_ACTIVITY"
-            candidates += intent("com.vivo.carlauncher", "com.vivo.carlauncher.activity.CarLauncherActivity") to
-                "com.vivo.carlauncher/activity.CarLauncherActivity"
+        if (Launch.installed(context, "com.vivo.car.networking")) {
+            if (Launch.component(
+                    context, "com.vivo.car.networking",
+                    "com.vivo.car.networking.ui.MainActivity", size, log,
+                )
+            ) return true
         }
-        if ("com.vivo.car.networking" in installed) {
-            Launch.launcherIntent(context, "com.vivo.car.networking")?.let {
-                candidates += it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED) to
-                    "com.vivo.car.networking（启动入口）"
-            }
-            candidates += intent("com.vivo.car.networking", "com.vivo.car.networking.ui.MainActivity") to
-                "com.vivo.car.networking/ui.MainActivity"
-        }
-        for (pkg in installed) {
-            if (pkg == "com.vivo.carlauncher" || pkg == "com.vivo.car.networking") continue
-            Launch.launcherIntent(context, pkg)?.let {
-                candidates += it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED) to
-                    "$pkg（启动入口）"
-            }
-        }
-        for ((candidate, label) in candidates) {
-            size?.let { Launch.putSize(candidate, it.first, it.second) }
-            if (Launch.startChecked(context, candidate, label, log)) return true
-        }
-        // 没有已知入口：按 Activity 名字打分，再退回应用主入口。
-        for (pkg in installed) {
+        for (pkg in packages) {
+            if (!Launch.installed(context, pkg)) continue
             if (Launch.best(context, pkg, size, log)) return true
         }
         // 最后退回百度 CarLife 组件（部分 vivo 机型只暴露 CarLife 内核）。
