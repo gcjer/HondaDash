@@ -9,6 +9,7 @@ import org.junit.Test
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.Collections
@@ -37,7 +38,11 @@ class CarLifeDeferredChannelTest {
     private val states = Collections.synchronizedList(mutableListOf<String>())
 
     private fun listen(port: Int): ServerSocket =
-        ServerSocket(port, 8, InetAddress.getByName("127.0.0.1")).also { servers += it }
+        ServerSocket().apply {
+            // 测试共享固定端口，上一用例关闭后的 TIME_WAIT 不能让下一次绑定偶发失败。
+            reuseAddress = true
+            bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 8)
+        }.also { servers += it }
 
     /** 接受连接并统计 HU 版本协商帧（CMD 短头：2 字节长度 + 2 字节保留 + 4 字节消息号）。 */
     private fun acceptAndCount(server: ServerSocket) {
