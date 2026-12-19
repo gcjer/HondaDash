@@ -26,6 +26,7 @@ internal class CarLifeAudio(
     private val context: Context,
     private val excludeFromCapture: Boolean = false,
     private val mediaUsage: Int = AudioAttributes.USAGE_MEDIA,
+    private val physicalOutput: (() -> AudioDeviceInfo?)? = null,
     private val log: (String) -> Unit = {},
 ) {
     private val appContext = context.applicationContext
@@ -36,8 +37,8 @@ internal class CarLifeAudio(
     private val media = ChannelPlayer(false)
     private val tts = ChannelPlayer(true)
     private val deviceCallback = object : AudioDeviceCallback() {
-        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) { routeVersion++ }
-        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) { routeVersion++ }
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) { refreshRoute() }
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) { refreshRoute() }
     }
     private val observing = runCatching {
         audioManager?.registerAudioDeviceCallback(deviceCallback, Handler(Looper.getMainLooper()))
@@ -48,7 +49,17 @@ internal class CarLifeAudio(
         if (mode == outputMode) return
         outputMode = mode
         routeVersion++
+        media.refreshRoute()
+        tts.refreshRoute()
         log("CarLife 音频输出切换：" + mode.title)
+    }
+
+    /** 蓝牙/有线设备插拔或系统路由变化时，上游同款做法：立刻重绑当前音轨。 */
+    private fun refreshRoute() {
+        routeVersion++
+        if (physicalOutput == null) return
+        media.refreshRoute()
+        tts.refreshRoute()
     }
 
     fun onFrame(isTts: Boolean, messageId: Int, body: ByteArray) {
@@ -193,6 +204,11 @@ internal class CarLifeAudio(
             // Pause only to unblock WRITE_BLOCKING. The worker is the sole owner of release().
             runCatching { publishedTrack?.pause() }
             worker.interrupt()
+        }
+
+        fun refreshRoute() {
+            val track = publishedTrack ?: return
+            applyOutput(track)
         }
 
         @Synchronized private fun warn(message: String) {
@@ -487,22 +503,31 @@ internal class CarLifeAudio(
         }
     }
 
-    /** 按用户选择强制输出设备；AUTO 交回系统。 */
+    /**
+     * 按用户选择或宿主策略强制输出设备；AUTO 时 OPPO/vivo 走实体输出，其余交回系统。
+     * 对应上游 CarLifeAudio.createOutput() + refreshRoute() 的 preferredDevice 逻辑。
+     */
+    @Synchronized
     private fun applyOutput(track: AudioTrack) {
         val mode = outputMode
-        if (mode == AudioOutput.AUTO) {
+        if (mode == AudioOutput.AUTO && physicalOutput == null) {
             runCatching { track.setPreferredDevice(null) }
             return
         }
-        val device = AudioOutput.preferredDevice(audioManager, mode)
+        val device = if (mode == AudioOutput.AUTO) {
+            runCatching { physicalOutput?.invoke() }.getOrNull()
+        } else {
+            AudioOutput.preferredDevice(audioManager, mode)
+        }
         if (device == null) {
-            log("CarLife 音频：没有找到" + mode.title + "，暂用系统默认输出")
+            if (mode != AudioOutput.AUTO) log("CarLife 音频：没有找到" + mode.title + "，暂用系统默认输出")
             runCatching { track.setPreferredDevice(null) }
             return
         }
+        val label = if (mode == AudioOutput.AUTO) "实体输出（" + typeName(device.type) + "）" else mode.title
         val ok = runCatching { track.setPreferredDevice(device) }.getOrDefault(false)
         if (!ok) {
-            log("CarLife 音频：切换到" + mode.title + "失败，继续用系统默认输出")
+            log("CarLife 音频：切换到" + label + "失败，继续用系统默认输出")
         } else if (mode == AudioOutput.BLUETOOTH && device.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
             log("CarLife 音频：没有连接蓝牙耳机，改用手机扬声器")
         }

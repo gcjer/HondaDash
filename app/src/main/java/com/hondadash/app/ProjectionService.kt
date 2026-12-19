@@ -8,6 +8,8 @@ import android.app.Service
 import android.content.Intent
 import android.graphics.Bitmap
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.os.Binder
 import android.os.Build
 import android.os.Handler
@@ -901,6 +903,31 @@ class ProjectionService : Service() {
         super.onDestroy()
     }
 
+    /** 上游 carWithPhysicalOutput()：唯一外部实体输出优先，否则手机扬声器，多设备交回系统。 */
+    private fun carWithPhysicalOutput(): AudioDeviceInfo? {
+        val audio = getSystemService(AudioManager::class.java) ?: return null
+        val outputs = runCatching { audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS) }.getOrDefault(emptyArray())
+        val type = pickPhysicalAudioOutputType(outputs.map { it.type }) ?: return null
+        return outputs.firstOrNull { it.type == type }
+    }
+
+    /** 按车联来源套用上游 CarWithin 1.1.4+ 的本机音频路由与防采集策略。 */
+    private fun createCarLifeAudio(sender: Sender?, log: (String) -> Unit): CarLifeAudio {
+        val policy = CarLifeAudioPolicy.forSender(sender)
+        val physicalOutput: (() -> AudioDeviceInfo?)? =
+            if (policy.preferPhysicalOutput) ::carWithPhysicalOutput else null
+        val mediaUsage = if (policy.navigationUsageForMedia)
+            AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE
+        else AudioAttributes.USAGE_MEDIA
+        return CarLifeAudio(
+            this,
+            excludeFromCapture = policy.excludeFromCapture,
+            mediaUsage = mediaUsage,
+            physicalOutput = physicalOutput,
+            log = log,
+        )
+    }
+
     // ------------------------------------------------------------ 本机 CarLife 会话
 
     /** 两种 CarLife 引擎（兼容/实验）共用的会话接口。 */
@@ -930,14 +957,7 @@ class ProjectionService : Service() {
             sender?.let { configureHost(it.protocolMinor, it.defersChannels, it.officialDeviceInfo) }
         }
         private val surfaceDecoder = SurfaceAvcDecoder(main)
-        private val xiaomi = sender?.id == CarWithSender.id
-        private val audio = CarLifeAudio(
-            this@ProjectionService,
-            excludeFromCapture = xiaomi,
-            mediaUsage = if (xiaomi) AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE
-                else AudioAttributes.USAGE_MEDIA,
-            log = { message -> record(message) },
-        )
+        private val audio = createCarLifeAudio(sender) { message -> record(message) }
         override fun audioDiagnostics(): String = audio.diagnostics()
         override fun setAudioOutput(mode: AudioOutput) = audio.setOutput(mode)
         @Volatile private var instrumentDecoder: H264Decoder? = null
@@ -1202,14 +1222,7 @@ class ProjectionService : Service() {
         private val frames = AvcStream { annexB, ts, _ -> onAccessUnit(annexB, ts) }
         private val surfaceDecoder = SurfaceAvcDecoder(main)
         private val sender = CarLifeSource.primary(this@ProjectionService)
-        private val xiaomi = sender?.id == CarWithSender.id
-        private val audio = CarLifeAudio(
-            this@ProjectionService,
-            excludeFromCapture = xiaomi,
-            mediaUsage = if (xiaomi) AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE
-                else AudioAttributes.USAGE_MEDIA,
-            log = { message -> record(message) },
-        )
+        private val audio = createCarLifeAudio(sender) { message -> record(message) }
         override fun audioDiagnostics(): String = audio.diagnostics()
         override fun setAudioOutput(mode: AudioOutput) = audio.setOutput(mode)
         @Volatile private var instrumentDecoder: H264Decoder? = null

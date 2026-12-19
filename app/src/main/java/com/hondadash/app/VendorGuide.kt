@@ -24,7 +24,7 @@ internal object VendorGuides {
                 "打开 CarWith，点「CarLife 连接」",
                 "看到 CarWith 桌面后返回 HondaDash，会自动探测端口",
             ),
-            "不要先打开百度 CarLife 主界面，否则会停在欢迎页；建议在 CarWith 里关闭「竖屏显示」。CarWith 1.0.18 等旧版本没有投屏入口，请直接用百度 CarLife+。投上后手机/耳机没声音：先把 CarWith 的声音输出改成手机/蓝牙，并在系统媒体输出中确认当前设备。",
+            "不要先打开百度 CarLife 主界面，否则会停在欢迎页；建议在 CarWith 里关闭「竖屏显示」。CarWith 1.0.18 等旧版本没有投屏入口，请直接用百度 CarLife+。投上后若手机/耳机没声音，先确认系统媒体输出；HondaDash 已对 CarWith 回放做防采集处理，通常不用关闭「互联通道」。",
             openSettings = true,
         )
         HonorSender.id -> VendorGuide(
@@ -44,7 +44,7 @@ internal object VendorGuides {
                 "打开 Jovi InCar，选「百度 CarLife+ Wi-Fi Direct」",
                 "点「开始连接」，看到车联桌面后返回 HondaDash",
             ),
-            "如果一直停在等待状态，重新打开这个连接页再试。",
+            "如果一直停在等待状态，重新打开这个连接页再试。投上后 HondaDash 会自动把回放固定到实体输出设备并防采集，通常不用关闭「互联通道」；没声音时检查系统媒体音量和蓝牙连接。",
             openSettings = true,
         )
         CarPlusSender.id -> VendorGuide(
@@ -54,7 +54,7 @@ internal object VendorGuides {
                 "连接车辆 → 选「无线连接」",
                 "在智慧车载（Car+）的自定义分辨率里填「探测车机尺寸」读到的值",
             ),
-            "如果提示重复会话，先在智慧车载（Car+）里「断开」再点一次连接。投上后手机/耳机没声音：在智慧车载（Car+）设置里关掉「互联通道传输音频」，让声音走手机或蓝牙；需要车机出声时再打开。",
+            "如果提示重复会话，先在智慧车载（Car+）里「断开」再点一次连接。投上后 HondaDash 会优先从手机扬声器或已连接的蓝牙/有线耳机出声，并避免被互联通道回采，通常无需关闭「互联通道传输音频」；仍没声音可在「设置 → 声音输出」切换或检查系统媒体音量。",
             openSettings = true,
         )
         CarLifeSender.id -> VendorGuide(
@@ -73,7 +73,7 @@ internal object VendorGuides {
                 "进入「无线连接」或「车机互联」",
                 "保持在该页面，HondaDash 会自动探测 7 个端口",
             ),
-            "不知道分辨率填多少时，先在设置 → 画面点「探测车机尺寸」。手机/耳机没声音：在车联 App 设置里关掉「互联通道传输音频」，把声音输出改成手机/蓝牙。",
+            "不知道分辨率填多少时，先在设置 → 画面点「探测车机尺寸」。手机/耳机没声音：优先在「设置 → 声音输出」切换；CarWith、Car+、vivo 已自动防回采，一般不需要关闭「互联通道传输音频」。",
         )
     }
 }
