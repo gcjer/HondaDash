@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -263,8 +264,13 @@ private fun VehicleCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                val meta = listOf(
+                    vehicle.brandName,
+                    vehicle.colorName.ifBlank { "默认配色" },
+                    vehicle.year,
+                ).filter { it.isNotBlank() }.joinToString(" · ")
                 Text(
-                    text = "当前车型 · ${vehicle.colorName.ifBlank { "默认配色" }}",
+                    text = meta,
                     modifier = Modifier.weight(1f),
                     color = DashboardPalette.secondaryText,
                     fontSize = 13.sp,
@@ -288,39 +294,21 @@ private fun VehicleCard(
                     )
                 }
             }
-            Spacer(Modifier.height(8.dp))
-            Row(
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = vehicle.modelName,
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Bottom,
-            ) {
-                Text(
-                    text = vehicle.brandName,
-                    color = DashboardPalette.secondaryText,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                )
-                Spacer(Modifier.width(7.dp))
-                Text(
-                    text = vehicle.modelName,
-                    modifier = Modifier.weight(1f),
-                    color = DashboardPalette.primaryText,
-                    fontSize = 29.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (vehicle.year.isNotBlank()) {
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = "| ${vehicle.year}",
-                        color = DashboardPalette.tertiaryText,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                    )
-                }
-            }
+                color = DashboardPalette.primaryText,
+                autoSize = TextAutoSize.StepBased(
+                    minFontSize = 16.sp,
+                    maxFontSize = 30.sp,
+                    stepSize = 1.sp,
+                ),
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
             Spacer(Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
