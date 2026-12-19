@@ -54,6 +54,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -89,6 +90,7 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -115,6 +117,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.lifecycleScope
+import com.hondadash.app.ui.components.DashboardBackground
+import com.hondadash.app.ui.components.DashboardPalette
+import com.hondadash.app.ui.components.DashboardTab
+import com.hondadash.app.ui.components.DashboardTabBar
+import com.hondadash.app.ui.components.GlassCard
+import com.hondadash.app.ui.screens.AboutScreen
+import com.hondadash.app.ui.screens.DonationScreen
+import com.hondadash.app.ui.screens.HomeScreen
+import com.hondadash.app.ui.screens.LogsScreen
+import com.hondadash.app.ui.screens.SettingsScreen
+import com.hondadash.app.ui.screens.SourceChoice
+import com.hondadash.app.ui.screens.VehiclePickerScreen
+import com.hondadash.app.ui.screens.WifiScreen
 import com.hondadash.app.ui.theme.HondaDashTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -176,7 +191,7 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    private enum class Page { HOME, SETTINGS, LOGS, DONATE, ABOUT }
+    private enum class Page { HOME, WIFI, SETTINGS, VEHICLE, LOGS, ABOUT, DONATE }
 
     private data class Installing(
         val update: AndroidUpdates.Update,
@@ -210,6 +225,10 @@ class MainActivity : ComponentActivity() {
         var diagnosing by remember { mutableStateOf(false) }
         var guide by remember { mutableStateOf<VendorGuide?>(null) }
         var pendingStart by remember { mutableStateOf<Boolean?>(null) }
+        var editingArea by remember { mutableStateOf(false) }
+        var sourceTick by remember { mutableStateOf(0) }
+        var vehicle by remember { mutableStateOf(VehicleProfileStore.read(this@MainActivity)) }
+        var vehicleReturnPage by remember { mutableStateOf(Page.HOME) }
 
         val wifiPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             val wifi = pendingWifi
@@ -317,6 +336,37 @@ class MainActivity : ComponentActivity() {
             wifiPermission.launch(permission)
         }
         val idle = service != null && !state.carLifeRunning && !state.outputRunning && !state.connecting
+        val installedSources = remember(sourceTick) { CarLifeSource.installed(this@MainActivity) }
+        val primarySource = remember(sourceTick) { CarLifeSource.primary(this@MainActivity) }
+        val sourceLabel = remember(sourceTick) { CarLifeSource.describe(this@MainActivity) }
+        val sourceChoices = remember(installedSources) {
+            installedSources.map { SourceChoice(it.id, it.title) }
+        }
+        val networkWarning = if (state.wifiReady && !state.dashboardReachable) {
+            NetworkStatus.carWifiWarning(this@MainActivity)
+        } else null
+
+        fun showInstallHelp() {
+            val incompatible = CarLinkEcosystem.detected(this@MainActivity).filter { !it.usable }
+            detail = Detail(
+                if (incompatible.isEmpty()) "未检测到车联 App" else "车联 App 协议不兼容",
+                buildString {
+                    if (incompatible.isNotEmpty()) {
+                        appendLine("检测到：" + incompatible.joinToString("、") { it.title })
+                        appendLine("这类车联走 " + incompatible.first().kind.title + "，协议闭源。")
+                        appendLine("但它可能同时内置 CarLife 内核（OPPO Car+、小米 CarWith 就带）：" +
+                            "打开它进「车机互联」，再到诊断里看「CarLife 端口」是否 7/7 即可判断。")
+                        appendLine()
+                    }
+                    appendLine("本应用需要手机上有 CarLife 手机端（HU 侧协议才能对接）：")
+                    appendLine("• OPPO / 一加：系统自带「智慧车载」（Car+ 车联）")
+                    appendLine("• 其它机型：安装「百度 CarLife」，打开后进入「车机互联」")
+                    appendLine()
+                    append("装好后回到本页，标题处会显示「自动 · 百度 CarLife」。")
+                },
+                url = CarLifeSource.INSTALL_URL,
+            )
+        }
 
         LaunchedEffect(resumed, state.carLifeFirstFrame, state.fullAmapPending) {
             if (resumed && state.carLifeFirstFrame && state.fullAmapPending && service != null) {
@@ -432,8 +482,10 @@ class MainActivity : ComponentActivity() {
 
         fun parent(target: Page): Page? = when (target) {
             Page.HOME -> null
-            Page.DONATE, Page.ABOUT -> Page.SETTINGS
-            else -> Page.HOME
+            Page.WIFI, Page.SETTINGS -> Page.HOME
+            Page.VEHICLE -> vehicleReturnPage
+            Page.LOGS, Page.ABOUT -> Page.SETTINGS
+            Page.DONATE -> Page.ABOUT
         }
         fun back() {
             if (fullscreen) {
@@ -457,9 +509,9 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        // 首页定时探测仪表 10930，绿点代表端口真的可达。
+        // 首页 / WiFi 页定时探测仪表 10930，绿点代表端口真的可达。
         LaunchedEffect(page, service, state.instrumentReady) {
-            if (service == null || page != Page.HOME || state.instrumentReady) return@LaunchedEffect
+            if (service == null || (page != Page.HOME && page != Page.WIFI) || state.instrumentReady) return@LaunchedEffect
             while (true) {
                 service.refreshDashboardReachability()
                 delay(5_000)
@@ -491,39 +543,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         } else {
-            Scaffold(
-                containerColor = MaterialTheme.colorScheme.background,
-                bottomBar = {
-                    if (page != Page.DONATE && page != Page.ABOUT) {
-                        NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                            NavigationBarItem(
-                                selected = page == Page.HOME,
-                                onClick = { page = Page.HOME },
-                                icon = { Icon(Icons.Outlined.Home, null) },
-                                label = { Text("连接") },
-                            )
-                            NavigationBarItem(
-                                selected = page == Page.SETTINGS,
-                                onClick = { page = Page.SETTINGS },
-                                icon = { Icon(Icons.Outlined.Settings, null) },
-                                label = { Text("设置") },
-                            )
-                            NavigationBarItem(
-                                selected = page == Page.LOGS,
-                                onClick = { page = Page.LOGS },
-                                icon = { Icon(Icons.Outlined.Menu, null) },
-                                label = { Text("日志") },
-                            )
-                        }
-                    }
-                },
-            ) { padding ->
-                // 注意：Scaffold 的 padding 已包含状态栏 inset，这里不能再 statusBarsPadding()，否则顶部空一大块
-                Column(Modifier.fillMaxSize().padding(padding)) {
-                    TopBar(page, onBack = { page = Page.SETTINGS })
+            DashboardBackground(Modifier.fillMaxSize()) {
+                Box(Modifier.fillMaxSize().statusBarsPadding()) {
                     AnimatedContent(
                         targetState = page,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier.fillMaxSize().navigationBarsPadding(),
                         transitionSpec = {
                             val forward = targetState.ordinal > initialState.ordinal
                             val direction = if (forward) 1 else -1
@@ -532,38 +556,158 @@ class MainActivity : ComponentActivity() {
                         },
                         label = "page",
                     ) { visible ->
-                        Column(
-                            Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                                .padding(horizontal = 20.dp, vertical = 4.dp),
-                            verticalArrangement = Arrangement.spacedBy(16.dp),
-                        ) {
-                            when (visible) {
-                                Page.HOME -> if (service == null) Waiting()
-                                else Home(
-                                    service, state,
-                                    fullscreen = { fullscreen = true },
-                                    onStart = { startFromUi() },
-                                    onGuide = {
-                                        guide = VendorGuides.forSender(CarLifeSource.primary(this@MainActivity))
+                        when (visible) {
+                            Page.HOME -> if (service == null) Waiting() else HomeScreen(
+                                state = state,
+                                vehicle = vehicle,
+                                sourceTitle = primarySource?.title ?: "选择车联来源",
+                                sourceDescription = sourceLabel,
+                                sourceInstalled = primarySource != null,
+                                fullAmapEnabled = fullAmapEnabled,
+                                unrestricted = unrestricted,
+                                networkWarning = networkWarning,
+                                preview = {
+                                    AndroidView(modifier = Modifier.fillMaxSize(), factory = { previewView(it, service) })
+                                },
+                                onStart = { startFromUi() },
+                                onOpenCarLife = { openCarLife(this@MainActivity, service) },
+                                onFullscreen = { fullscreen = true },
+                                onReconnect = {
+                                    reconnectLocalCarLife(service) { openCarLife(this@MainActivity, service) }
+                                },
+                                onOpenFullAmap = {
+                                    lifecycleScope.launch {
+                                        openFullAmap(service, state.width, state.height, resumeExisting = true)
+                                    }
+                                },
+                                onOpenBatterySettings = { openBatteryOptimizationSettings() },
+                                onInstallHelp = { showInstallHelp() },
+                                onDisconnect = { service.disconnect() },
+                                onToggleOutput = {
+                                    if (state.outputRunning) service.pauseOutput() else service.startOutput()
+                                },
+                                onOpenSettings = { page = Page.SETTINGS },
+                                onOpenVehicle = {
+                                    vehicleReturnPage = Page.HOME
+                                    page = Page.VEHICLE
+                                },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            Page.WIFI -> WifiScreen(
+                                state = state,
+                                networkWarning = networkWarning,
+                                onScan = { scan() },
+                                onOpenSystemWifi = { WifiConnector.openWifiSettings(this@MainActivity) },
+                                onConnectCurrentWifi = { service?.connectWifi() },
+                                onDisconnect = { service?.disconnect() },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            Page.SETTINGS -> SettingsScreen(
+                                state = state,
+                                idle = idle,
+                                sourceLabel = sourceLabel,
+                                sourceChoices = sourceChoices,
+                                onSelectSource = { id ->
+                                    val sender = if (id == null) null else installedSources.firstOrNull { it.id == id }
+                                    CarLifeSource.remember(this@MainActivity, sender)
+                                    sourceTick++
+                                },
+                                onSaveDashIp = { service?.selectDashIp(it) },
+                                onSelectScale = { service?.selectScale(it) },
+                                vehicleLabel = listOf(vehicle.brandName, vehicle.modelName, vehicle.colorName)
+                                    .filter { it.isNotBlank() }.joinToString(" · "),
+                                onOpenVehicle = {
+                                    vehicleReturnPage = Page.SETTINGS
+                                    page = Page.VEHICLE
+                                },
+                                fullAmapEnabled = fullAmapEnabled,
+                                onToggleFullAmap = { enabled ->
+                                    fullAmapEnabled = enabled
+                                    if (!enabled) service?.setFullAmapPending(false)
+                                    navigationPreferences.edit().putBoolean("full_amap", enabled).apply()
+                                },
+                                onSelectResolution = { service?.selectResolutionMode(it) },
+                                onOpenBatterySettings = { openBatteryOptimizationSettings() },
+                                onSelectAudio = { service?.selectAudioOutput(it) },
+                                onCheckUpdate = { check(true) },
+                                checkingUpdate = checking,
+                                ports = ports,
+                                probing = probing,
+                                onDiagnose = { diagnoseCarLife() },
+                                onProbeSize = { service?.probeDashboardSize() },
+                                onEditDisplayArea = { editingArea = true },
+                                onClearLearned = { service?.clearLearned() },
+                                onOpenLogs = { page = Page.LOGS },
+                                onOpenAbout = { page = Page.ABOUT },
+                                onGuide = {
+                                    guide = VendorGuides.forSender(CarLifeSource.primary(this@MainActivity))
+                                },
+                                serviceReady = service != null,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            Page.VEHICLE -> Column(Modifier.fillMaxSize()) {
+                                SubPageHeader("选择车型", onBack = { page = vehicleReturnPage })
+                                VehiclePickerScreen(
+                                    selected = vehicle,
+                                    onSelect = { model, color ->
+                                        vehicle = VehicleProfileStore.select(this@MainActivity, model, color)
+                                        page = vehicleReturnPage
                                     },
-                                    onScan = { scan() },
-                                    onShow = { title, message, url -> detail = Detail(title, message, url = url) },
+                                    modifier = Modifier.weight(1f),
                                 )
-                                Page.SETTINGS -> Settings(
-                                    state = state, idle = idle,
-                                    onScan = { scan() },
-                                    onDiagnose = { diagnoseCarLife() },
-                                    onAbout = { page = Page.ABOUT },
-                                    service = service,
-                                    onCheck = { check(true) }, checking = checking,
-                                    ports = ports, probing = probing,
-                                )
-                                Page.LOGS -> Logs(state, service)
-                                Page.DONATE -> Donation()
-                                Page.ABOUT -> About(onDonate = { page = Page.DONATE })
                             }
-                            Spacer(Modifier.height(12.dp))
+                            Page.LOGS -> Column(Modifier.fillMaxSize()) {
+                                SubPageHeader("日志", onBack = { page = Page.SETTINGS })
+                                LogsScreen(
+                                    state = state,
+                                    serviceReady = service != null,
+                                    onExport = { service?.exportDiagnostics() },
+                                    onClear = { service?.clearLogs() },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            Page.ABOUT -> Column(Modifier.fillMaxSize()) {
+                                SubPageHeader("关于", onBack = { page = Page.SETTINGS })
+                                AboutScreen(
+                                    versionName = BuildConfig.VERSION_NAME,
+                                    onOpenDonate = { page = Page.DONATE },
+                                    onOpenGithub = { open(AndroidUpdates.REPO) },
+                                    onOpenDouyin = { openDouyin() },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            Page.DONATE -> Column(Modifier.fillMaxSize()) {
+                                SubPageHeader("捐赠", onBack = { page = Page.ABOUT })
+                                DonationScreen(
+                                    onOpenAlipay = { openAlipayDonation() },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
                         }
+                    }
+                    if (page == Page.HOME || page == Page.WIFI || page == Page.SETTINGS) {
+                        DashboardTabBar(
+                            selectedIndex = when (page) {
+                                Page.HOME -> 0
+                                Page.WIFI -> 1
+                                else -> 2
+                            },
+                            items = listOf(
+                                DashboardTab("显示设置", Icons.Outlined.Home),
+                                DashboardTab("WiFi 设置", Icons.Outlined.Share),
+                                DashboardTab("设置", Icons.Outlined.Settings),
+                            ),
+                            onSelect = { index ->
+                                page = when (index) {
+                                    0 -> Page.HOME
+                                    1 -> Page.WIFI
+                                    else -> Page.SETTINGS
+                                }
+                            },
+                            modifier = Modifier.align(Alignment.BottomCenter)
+                                .navigationBarsPadding()
+                                .padding(horizontal = 18.dp),
+                        )
                     }
                 }
             }
@@ -803,9 +947,44 @@ class MainActivity : ComponentActivity() {
             )
         }
 
+        if (editingArea && service != null) {
+            OutputDisplayAreaDialog(
+                width = state.dashWidth,
+                height = state.dashHeight,
+                initial = state.outputArea,
+                dismiss = { editingArea = false },
+                apply = {
+                    service.saveDisplayArea(it)
+                    editingArea = false
+                },
+            )
+        }
+
     }
 
     // ------------------------------------------------------------------ 顶部与通用件
+
+    @Composable
+    private fun SubPageHeader(title: String, onBack: () -> Unit) {
+        androidx.compose.foundation.layout.Row(
+            Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 6.dp, end = 20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(
+                    Icons.AutoMirrored.Outlined.ArrowBack,
+                    "返回",
+                    tint = DashboardPalette.accent,
+                )
+            }
+            Text(
+                title,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = DashboardPalette.primaryText,
+            )
+        }
+    }
 
     @Composable
     private fun TopBar(page: Page, onBack: () -> Unit) {
@@ -832,7 +1011,9 @@ class MainActivity : ComponentActivity() {
                 }
                 Text(
                     when (page) {
+                        Page.WIFI -> "WiFi 设置"
                         Page.SETTINGS -> "设置"
+                        Page.VEHICLE -> "选择车型"
                         Page.LOGS -> "日志"
                         Page.DONATE -> "捐赠"
                         Page.ABOUT -> "关于"
@@ -848,9 +1029,13 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun Waiting() {
-        Card {
+        GlassCard(Modifier.padding(horizontal = 20.dp, vertical = 14.dp)) {
             Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("正在启动投屏服务…", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    "正在启动投屏服务…",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = DashboardPalette.secondaryText,
+                )
             }
         }
     }
@@ -1869,6 +2054,12 @@ class MainActivity : ComponentActivity() {
     /** HyperOS 锁屏几秒后会冻结未设「无限制」的应用，导致 CarLife 视频读取中断。 */
     private fun isUnrestricted(): Boolean =
         getSystemService(android.os.PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
+
+    private fun openBatteryOptimizationSettings() {
+        val intent = Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+            .setData(Uri.parse("package:" + packageName))
+        if (runCatching { startActivity(intent) }.isFailure) openAppDetails()
+    }
 
     private fun openAppDetails() {
         runCatching {
