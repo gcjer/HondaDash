@@ -37,11 +37,14 @@ class CarLifeDeferredChannelTest {
     private val closes = Collections.synchronizedList(mutableListOf<String>())
     private val states = Collections.synchronizedList(mutableListOf<String>())
 
-    private fun listen(port: Int): ServerSocket =
+    /**
+     * 每个用例使用独立回环地址：CarLifeLink 端口固定，同进程多个用例共用 127.0.0.1
+     * 时，上一用例关闭后的套接字残留会让下一次绑定偶发 BindException。
+     */
+    private fun listen(port: Int, host: String): ServerSocket =
         ServerSocket().apply {
-            // 测试共享固定端口，上一用例关闭后的 TIME_WAIT 不能让下一次绑定偶发失败。
             reuseAddress = true
-            bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 8)
+            bind(InetSocketAddress(InetAddress.getByName(host), port), 8)
         }.also { servers += it }
 
     /** 接受连接并统计 HU 版本协商帧（CMD 短头：2 字节长度 + 2 字节保留 + 4 字节消息号）。 */
@@ -74,18 +77,22 @@ class CarLifeDeferredChannelTest {
         }.also { it.isDaemon = true; it.start() }
     }
 
-    private fun link(deferred: Boolean = true) = CarLifeLink(object : CarLifeLink.Callback {
+    private fun link(host: String, deferred: Boolean = true) = CarLifeLink(object : CarLifeLink.Callback {
         override fun onState(state: String) { states += state }
         override fun onVideoInit(width: Int, height: Int, fps: Int) = Unit
         override fun onVideoFrame(data: ByteArray, timestampSec: Long) = Unit
         override fun onAudio(tts: Boolean, messageId: Int, body: ByteArray) = Unit
         override fun onClosed(reason: String) { closes += reason }
-    }, 1024, 608, 30).also { it.configureHost(1, deferred, false) }
+    }, 1024, 608, 30).also {
+        it.setTarget(host)
+        it.configureHost(1, deferred, false)
+    }
 
     @Test
     fun failedLaterChannelEndsWithOneTimeoutAndOneNegotiation() {
-        acceptAndCount(listen(CMD_PORT))
-        val link = link()
+        val host = "127.0.1.1"
+        acceptAndCount(listen(CMD_PORT, host))
+        val link = link(host)
         link.connect(1200)
 
         assertEquals("会话应当只结束一次，实际：$closes", 1, closes.size)
@@ -97,13 +104,14 @@ class CarLifeDeferredChannelTest {
 
     @Test
     fun retryWhenCommandPortAppearsLaterSucceedsWithoutSpuriousClose() {
-        val link = link()
+        val host = "127.0.1.2"
+        val link = link(host)
         val worker = Thread { link.connect(8000) }.also { it.isDaemon = true; it.start() }
         try {
             // 首次尝试时 CMD 尚未监听，其余通道先于 CMD 就绪。
             Thread.sleep(2500)
-            LATER_PORTS.forEach { listen(it) }
-            val server = listen(CMD_PORT).apply { soTimeout = 5000 }
+            LATER_PORTS.forEach { listen(it, host) }
+            val server = listen(CMD_PORT, host).apply { soTimeout = 5000 }
             server.accept().use { client ->
                 client.soTimeout = 2000
                 val input = DataInputStream(client.getInputStream())
@@ -127,8 +135,9 @@ class CarLifeDeferredChannelTest {
 
     @Test
     fun stopDuringDeferredOpenClosesOnceAsStopped() {
-        acceptAndCount(listen(CMD_PORT))
-        val link = link()
+        val host = "127.0.1.3"
+        acceptAndCount(listen(CMD_PORT, host))
+        val link = link(host)
         val worker = Thread { link.connect(5000) }.also { it.isDaemon = true; it.start() }
         Thread.sleep(700)
         link.stop()
@@ -141,8 +150,9 @@ class CarLifeDeferredChannelTest {
 
     @Test
     fun abandoningAnAttemptWhileCmdReaderRunsKeepsTheSessionAlive() {
-        acceptAndCount(listen(CMD_PORT))
-        val link = link()
+        val host = "127.0.1.4"
+        acceptAndCount(listen(CMD_PORT, host))
+        val link = link(host)
         val worker = Thread { link.connect(8000) }.also { it.isDaemon = true; it.start() }
         // CMD 已连通、读线程已在读，正在等待 VIDEO。
         Thread.sleep(600)
@@ -158,13 +168,14 @@ class CarLifeDeferredChannelTest {
 
     @Test
     fun retryAfterPartialHandshakeSendsFreshChallenge() {
-        val server = listen(CMD_PORT).apply { soTimeout = 5000 }
-        val link = link()
+        val host = "127.0.1.5"
+        val server = listen(CMD_PORT, host).apply { soTimeout = 5000 }
+        val link = link(host)
         val worker = Thread { link.connect(8000) }.also { it.isDaemon = true; it.start() }
         try {
             val firstChallenge = readChallenge(server.accept().also { clients += it })
             val secondClient = server.accept().also { clients += it }
-            LATER_PORTS.forEach { listen(it) }
+            LATER_PORTS.forEach { listen(it, host) }
             val secondChallenge = readChallenge(secondClient)
             worker.join(3000)
 
