@@ -216,6 +216,14 @@ private fun VehicleCard(
             statusText = "投屏中"
             statusColor = DashboardPalette.statusGreen
         }
+        state.waitingForDashboard -> {
+            statusText = "等待仪表"
+            statusColor = DashboardPalette.statusOrange
+        }
+        state.armed && !state.instrumentReady -> {
+            statusText = "自动重连中"
+            statusColor = DashboardPalette.statusOrange
+        }
         state.outputRunning -> {
             statusText = "连接中"
             statusColor = DashboardPalette.statusOrange
@@ -404,10 +412,11 @@ private fun QuickLaunchCard(
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                text = if (state.carLifeRunning) {
-                    state.source
-                } else {
-                    "${sourceDescription.ifBlank { sourceTitle }} · 未启动"
+                text = when {
+                    state.waitingForDashboard -> "自动投屏待命中 · 连接上次仪表后自动开始"
+                    state.armed && !state.instrumentReady -> "仪表已断开，正在自动恢复上次投屏…"
+                    state.carLifeRunning -> state.source
+                    else -> "${sourceDescription.ifBlank { sourceTitle }} · 未启动"
                 },
                 color = DashboardPalette.secondaryText,
                 fontSize = 13.sp,
@@ -425,11 +434,16 @@ private fun QuickLaunchCard(
                 )
             }
             Spacer(Modifier.height(16.dp))
-            if (state.carLifeRunning || sourceInstalled) {
+            if (state.carLifeRunning || sourceInstalled || state.armed || state.waitingForDashboard) {
+                val stopProjection = state.carLifeRunning || state.armed || state.waitingForDashboard
                 PrimaryPillButton(
-                    text = if (state.carLifeRunning) "停止投屏" else "启动投屏",
+                    text = when {
+                        state.waitingForDashboard && !state.armed -> "停止自动投屏"
+                        stopProjection -> "停止投屏"
+                        else -> "启动投屏"
+                    },
                     modifier = Modifier.fillMaxWidth(),
-                    icon = if (state.carLifeRunning) Icons.Outlined.Close else Icons.Outlined.PlayArrow,
+                    icon = if (stopProjection) Icons.Outlined.Close else Icons.Outlined.PlayArrow,
                     onClick = onStart,
                 )
                 Spacer(Modifier.height(10.dp))

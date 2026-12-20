@@ -151,6 +151,7 @@ class MainActivity : ComponentActivity() {
     private var projection by mutableStateOf<ProjectionService?>(null)
     private var bound = false
     private var resumed by mutableStateOf(false)
+    private var uiOpened = false
     private val navigationPreferences by lazy { getSharedPreferences("projection", MODE_PRIVATE) }
     private var fullAmapEnabled by mutableStateOf(false)
     private var unrestricted by mutableStateOf(true)
@@ -159,11 +160,17 @@ class MainActivity : ComponentActivity() {
     private val sourceLaunchGate = SourceLaunchGate()
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
-            projection = (binder as ProjectionService.LocalBinder).service
+            val service = (binder as ProjectionService.LocalBinder).service
+            projection = service
+            if (resumed && !uiOpened) {
+                uiOpened = true
+                service.onUiOpened()
+            }
         }
 
         override fun onServiceDisconnected(name: ComponentName) {
             projection = null
+            uiOpened = false
         }
     }
 
@@ -179,6 +186,11 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         resumed = true
         unrestricted = isUnrestricted()
+        val service = projection
+        if (service != null && !uiOpened) {
+            uiOpened = true
+            service.onUiOpened()
+        }
     }
 
     override fun onPause() {
@@ -187,6 +199,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        uiOpened = false
         if (bound) unbindService(connection)
         super.onDestroy()
     }
@@ -396,7 +409,11 @@ class MainActivity : ComponentActivity() {
 
         fun startFromUi() {
             val target = service ?: return
-            if (state.carLifeRunning) {
+            if (state.waitingForDashboard && !state.armed && !state.carLifeRunning) {
+                target.disconnect()
+                return
+            }
+            if (state.carLifeRunning || state.armed) {
                 target.stopCarLife()
                 return
             }
@@ -654,6 +671,8 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onSelectResolution = { service?.selectResolutionMode(it) },
                                 onOpenBatterySettings = { openBatteryOptimizationSettings() },
+                                autoWait = state.autoWait,
+                                onToggleAutoWait = { service?.setAutoWait(it) },
                                 onCheckUpdate = { check(true) },
                                 checkingUpdate = checking,
                                 ports = ports,

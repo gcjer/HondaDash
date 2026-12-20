@@ -117,6 +117,8 @@ private fun CurrentNetworkCard(
     }
     val networkSummary = when {
         state.connecting -> "正在连接…"
+        state.waitingForDashboard -> "自动投屏待命 · 等待仪表连接"
+        state.armed && !state.wifiReady -> "等待仪表恢复 · 自动重连中"
         state.instrumentReady -> if (isP2p) "P2P 已连接 · 仪表投屏中" else "Wi-Fi 已连接 · 仪表投屏中"
         state.dashboardReachable -> if (isP2p) "P2P 已连接 · 仪表可达" else "Wi-Fi 已连接 · 仪表可达"
         state.wifiReady -> if (isP2p) "P2P 已连接 · 仪表未响应" else "Wi-Fi 已连接 · 仪表未响应"

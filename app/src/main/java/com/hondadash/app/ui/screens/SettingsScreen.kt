@@ -66,6 +66,8 @@ internal fun SettingsScreen(
     onToggleFullAmap: (Boolean) -> Unit,
     onSelectResolution: (CarLifeResolutionMode) -> Unit,
     onOpenBatterySettings: () -> Unit,
+    autoWait: Boolean,
+    onToggleAutoWait: (Boolean) -> Unit,
     onCheckUpdate: () -> Unit,
     checkingUpdate: Boolean,
     ports: String,
@@ -135,6 +137,19 @@ internal fun SettingsScreen(
                     }
                 }
             }
+
+            SettingsRow(
+                title = "自动投屏",
+                detail = if (autoWait) "打开 App 后自动等待上次仪表，连上后自动启动" else "关闭（只在手动启动后投屏）",
+                icon = Icons.Filled.Refresh,
+                iconBackground = DashboardPalette.statusGreen,
+                trailing = {
+                    Switch(
+                        checked = autoWait,
+                        onCheckedChange = onToggleAutoWait,
+                    )
+                },
+            )
 
             var ipEdit by remember { mutableStateOf<String?>(null) }
             SettingsRow(

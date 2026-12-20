@@ -1,5 +1,6 @@
 package com.hondadash.app
 
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -131,6 +132,12 @@ internal data class ProjectionState(
     val carLifeEngine: String = "legacy",
     /** 开启高德完整地图时请求的画布分辨率档位。 */
     val resolutionMode: CarLifeResolutionMode = DEFAULT_CARLIFE_RESOLUTION_MODE,
+    /** 用户已发起投屏：断线/仪表重启期间保持自动恢复意图。 */
+    val armed: Boolean = false,
+    /** 打开 App 后自动等待上次仪表，连上后自动开始投屏。 */
+    val autoWait: Boolean = true,
+    /** 当前处于自动待命（尚未开始投屏，等待仪表出现）。 */
+    val waitingForDashboard: Boolean = false,
 
     val logs: List<String> = emptyList(),
 )
@@ -161,23 +168,53 @@ class ProjectionService : Service() {
     private var foreground = false
     private var wifiLock: android.net.wifi.WifiManager.WifiLock? = null
     private var wakeLock: android.os.PowerManager.WakeLock? = null
-    private var autoOutput = false
+    private var armed = false
+    private var standby = false
+    private var autoWait = true
     @Volatile private var probingDashboard = false
-    private var reconnectAttempts = 0
-    private var reconnectTask: Runnable? = null
+    private var routeRetryAttempt = 0
+    private var routeRetryTask: Runnable? = null
+    private var routeProbeInFlight = false
+    private var routeProbePending = false
+    private var outputRetryAttempt = 0
+    private var outputRetryTask: Runnable? = null
+    private var sourceRetryAttempt = 0
+    private var sourceRetryTask: Runnable? = null
+    private var ignoreP2pCallbacks = false
+    private var autoStartSuppressed = false
+    private var savedHotspotAttempts = 0
+    private var lastSavedHotspotAttemptAt = 0L
+    private var notificationText = "会话运行中"
+    private var lastRecoveryLogAt = 0L
+    private var lastRecoveryLogMessage = ""
     private var wifiGeneration = 0L
     private val networkMonitor = object : android.net.ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: android.net.Network) {
-            main.post { refreshDashboardReachability() }
+            main.post {
+                refreshDashboardReachability()
+                if (route == null && hasIntent()) triggerRouteRecoveryNow()
+            }
         }
 
         override fun onLost(network: android.net.Network) {
-            if (route?.network() == network) loseRoute()
+            main.post {
+                if (route?.network() == network) onRouteLost("仪表 Wi-Fi 已断开")
+            }
         }
 
         override fun onLinkPropertiesChanged(network: android.net.Network, properties: android.net.LinkProperties) {
-            val active = route ?: return
-            if (active.network() == network && properties.linkAddresses.none { it.address == active.local() }) loseRoute()
+            main.post {
+                val active = route
+                if (active != null && active.network() == network &&
+                    properties.linkAddresses.none { it.address == active.local() }) {
+                    onRouteLost("仪表网络地址已变化")
+                } else if (route == null && hasIntent() &&
+                    properties.linkAddresses.any {
+                        it.address is java.net.Inet4Address && !it.address.isLoopbackAddress
+                    }) {
+                    triggerRouteRecoveryNow()
+                }
+            }
         }
     }
     private val networks by lazy { getSystemService(android.net.ConnectivityManager::class.java) }
@@ -186,6 +223,8 @@ class ProjectionService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        armed = settings.getBoolean(KEY_ARMED, false)
+        autoWait = settings.getBoolean(KEY_AUTO_WAIT, true)
         monitoring = runCatching {
             requireNotNull(networks).registerNetworkCallback(android.net.NetworkRequest.Builder()
                 .removeCapability(android.net.NetworkCapabilities.NET_CAPABILITY_TRUSTED)
@@ -204,13 +243,19 @@ class ProjectionService : Service() {
             override fun route(target: Target?, next: Route?) = onP2pRoute(target, next)
             override fun connectionStatus(message: String, connecting: Boolean) {
                 if (routeMode == RouteMode.HOTSPOT && route != null) return
+                if (ignoreP2pCallbacks) return
                 p2pActive = connecting
+                val shown = if (!connecting && hasIntent() && route == null) "$message，等待自动恢复…" else message
                 mutableState.update { current ->
                     current.copy(
-                        connection = message,
+                        connection = shown,
                         connecting = connecting,
-                        output = if (!connecting && current.output == "正在连接 P2P 仪表") message else current.output,
+                        output = if (!connecting && current.output == "正在连接 P2P 仪表") shown else current.output,
                     )
+                }
+                if (!connecting && route == null && hasIntent()) {
+                    recoveryLog("P2P 自动重连失败，继续等待仪表恢复")
+                    scheduleRouteRecovery("P2P 连接失败")
                 }
             }
         })
@@ -237,26 +282,368 @@ class ProjectionService : Service() {
                     StreamProfile.Scale.CROP_RIGHT.name -> StreamProfile.Scale.CROP_RIGHT
                     else -> StreamProfile.Scale.FIT
                 },
+                armed = armed,
+                autoWait = autoWait,
             )
         }
         getSystemService(NotificationManager::class.java)
             .createNotificationChannel(NotificationChannel(CHANNEL, "投屏会话", NotificationManager.IMPORTANCE_LOW))
-        main.post {
-            if (route == null && !state.value.connecting && rememberedP2pTarget() != null) {
-                record("P2P 自动重连 · 检查上次仪表")
-                reconnectRememberedP2p()
-            }
-        }
     }
 
     override fun onBind(intent: Intent): IBinder = LocalBinder()
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == STOP) {
-            stopOutput()
-            stopCarLife()
+            disarmAndStopAll()
+            return START_NOT_STICKY
         }
-        return START_NOT_STICKY
+        if (intent == null) {
+            // 系统重建服务（START_STICKY）时恢复用户投屏意图。
+            armed = armed || settings.getBoolean(KEY_ARMED, false)
+            autoWait = settings.getBoolean(KEY_AUTO_WAIT, true)
+            publishIntentState()
+            if (armed) main.post { resumeArmedSession() }
+            else if (autoWait && hasRememberedDashboard()) main.post { startStandby() }
+        }
+        return if (armed || standby) START_STICKY else START_NOT_STICKY
+    }
+
+    // ------------------------------------------------------------ 无感重连意图与恢复调度
+
+    private fun hasIntent(): Boolean = armed || standby
+
+    private fun publishIntentState() {
+        mutableState.update {
+            it.copy(armed = armed, autoWait = autoWait, waitingForDashboard = standby)
+        }
+    }
+
+    private fun arm() {
+        armed = true
+        standby = false
+        autoStartSuppressed = false
+        settings.edit().putBoolean(KEY_ARMED, true).apply()
+        publishIntentState()
+    }
+
+    private fun clearIntent() {
+        armed = false
+        standby = false
+        autoStartSuppressed = true
+        settings.edit().putBoolean(KEY_ARMED, false).apply()
+        publishIntentState()
+    }
+
+    private fun rememberedHotspotSsid(): String =
+        settings.getString("dash_ssid", "")?.trim().orEmpty()
+
+    private fun hasRememberedDashboard(): Boolean {
+        if (settings.getString("last_route", "hotspot") == "p2p" && rememberedP2pTarget() != null) return true
+        if (rememberedHotspotSsid().isNotBlank()) return true
+        return settings.getBoolean(KEY_HAS_DASHBOARD, false)
+    }
+
+    /** 打开 App 时调用：已 armed 就恢复投屏，否则按设置进入自动待命。 */
+    internal fun onUiOpened() {
+        autoStartSuppressed = false
+        if (armed) {
+            savedHotspotAttempts = 0
+            lastSavedHotspotAttemptAt = 0L
+            resumeArmedSession()
+            return
+        }
+        if (autoWait && hasRememberedDashboard()) startStandby()
+    }
+
+    private fun resumeArmedSession() {
+        if (!armed) return
+        ensureForeground()
+        updateForegroundText("投屏会话运行中")
+        if (source == null) {
+            if (sourceRetryTask == null) {
+                startCarLife(withInstrument = true, beforeConnect = { launchCarLifeFromService() }, autoRecover = true)
+            }
+        } else if (route == null) {
+            triggerRouteRecoveryNow()
+        } else if (output == null) {
+            startOutput()
+        }
+    }
+
+    private fun startStandby() {
+        if (armed || standby || !autoWait || autoStartSuppressed || !hasRememberedDashboard()) return
+        standby = true
+        publishIntentState()
+        ensureForeground()
+        updateForegroundText("等待仪表连接（自动投屏）")
+        record("自动投屏待命：等待上次仪表连接")
+        cancelRouteRecovery()
+        triggerRouteRecoveryNow()
+    }
+
+    private fun stopStandby() {
+        if (!standby) return
+        standby = false
+        publishIntentState()
+        cancelRouteRecovery()
+        releaseForegroundIfIdle()
+    }
+
+    internal fun setAutoWait(enabled: Boolean) {
+        autoWait = enabled
+        if (enabled) autoStartSuppressed = false
+        settings.edit().putBoolean(KEY_AUTO_WAIT, enabled).apply()
+        publishIntentState()
+        record("自动投屏：" + if (enabled) "已开启（打开 App 后连上上次仪表自动启动）" else "已关闭")
+        if (!enabled && standby && !armed) stopStandby()
+        if (enabled && !armed && hasRememberedDashboard()) startStandby()
+    }
+
+    /** 自动待命时发现仪表路由：自动转入 armed 并开始投屏。 */
+    private fun beginAutoProjection() {
+        if (armed || route == null) return
+        cancelRouteRecovery()
+        cancelSourceRecovery()
+        cancelOutputRecovery()
+        arm()
+        ensureForeground()
+        updateForegroundText("投屏会话运行中")
+        record("已检测到仪表，自动开始投屏")
+        if (source == null) {
+            startCarLife(withInstrument = true, beforeConnect = { launchCarLifeFromService() }, autoRecover = true)
+        } else if (output == null) {
+            startOutput()
+        }
+    }
+
+    /** 路由已拿到：按当前意图恢复 CarLife 源与 PXC 输出。 */
+    private fun onRouteEstablished() {
+        if (route == null) return
+        cancelRouteRecovery()
+        if (armed) {
+            if (source == null) {
+                cancelSourceRecovery()
+                startCarLife(withInstrument = true, beforeConnect = { launchCarLifeFromService() }, autoRecover = true)
+            } else if (output == null) {
+                startOutput()
+            }
+        } else if (standby || (autoWait && !autoStartSuppressed)) {
+            beginAutoProjection()
+        }
+    }
+
+    private fun recoveryLog(message: String, force: Boolean = false) {
+        val now = SystemClock.elapsedRealtime()
+        if (!force && message == lastRecoveryLogMessage && now - lastRecoveryLogAt < 15_000) return
+        lastRecoveryLogMessage = message
+        lastRecoveryLogAt = now
+        record(message)
+    }
+
+    private fun cancelRouteRecovery(resetAttempt: Boolean = true) {
+        routeRetryTask?.let(main::removeCallbacks)
+        routeRetryTask = null
+        if (resetAttempt) routeRetryAttempt = 0
+    }
+
+    private fun cancelOutputRecovery(resetAttempt: Boolean = true) {
+        outputRetryTask?.let(main::removeCallbacks)
+        outputRetryTask = null
+        if (resetAttempt) outputRetryAttempt = 0
+    }
+
+    private fun cancelSourceRecovery(resetAttempt: Boolean = true) {
+        sourceRetryTask?.let(main::removeCallbacks)
+        sourceRetryTask = null
+        if (resetAttempt) sourceRetryAttempt = 0
+    }
+
+    private fun cancelAllRecovery() {
+        cancelRouteRecovery()
+        cancelOutputRecovery()
+        cancelSourceRecovery()
+    }
+
+    private fun scheduleRouteRecovery(reason: String) {
+        if (!hasIntent() || route != null) return
+        if (routeRetryTask != null) return
+        val delay = ReconnectPolicy.routeDelayMs(routeRetryAttempt)
+        routeRetryAttempt++
+        recoveryLog(
+            (if (armed) "等待仪表恢复" else "等待仪表连接") +
+                "：${delay / 1000} 秒后重试（$reason）",
+        )
+        val task = Runnable {
+            routeRetryTask = null
+            if (hasIntent() && route == null) attemptRouteRecovery()
+        }
+        routeRetryTask = task
+        main.postDelayed(task, delay)
+    }
+
+    private fun triggerRouteRecoveryNow() {
+        if (!hasIntent() || route != null || state.value.connecting) return
+        routeRetryTask?.let(main::removeCallbacks)
+        routeRetryTask = null
+        if (routeProbeInFlight) {
+            routeProbePending = true
+            return
+        }
+        if (p2pActive) return
+        attemptRouteRecovery()
+    }
+
+    private fun attemptRouteRecovery() {
+        if (!hasIntent() || route != null) return
+        val last = settings.getString("last_route", "hotspot") ?: "hotspot"
+        if (last == "p2p") attemptP2pRecovery() else attemptHotspotRecovery()
+    }
+
+    private fun updateWaitingState(text: String) {
+        mutableState.update {
+            it.copy(
+                connecting = false,
+                wifiReady = route != null,
+                dashboardReachable = state.value.instrumentReady,
+                instrumentReady = state.value.instrumentReady,
+                connection = text,
+                output = if (armed && output == null) "等待仪表恢复" else it.output,
+            )
+        }
+    }
+
+    private fun attemptP2pRecovery() {
+        if (!hasIntent() || route != null) return
+        val target = rememberedP2pTarget()
+        if (target == null) {
+            recoveryLog("没有记住的 P2P 仪表，改为等待仪表热点")
+            attemptHotspotRecovery()
+            return
+        }
+        if (!hasP2pPermission()) {
+            recoveryLog("缺少附近设备/定位权限，无法自动重连 P2P 仪表")
+            scheduleRouteRecovery("缺少 P2P 权限")
+            return
+        }
+        if (p2pActive || state.value.connecting) return
+        ensureForeground()
+        updateForegroundText(if (armed) "等待仪表恢复（自动重连中）" else "等待仪表连接（自动投屏）")
+        p2pActive = true
+        mutableState.update {
+            it.copy(
+                connecting = true,
+                wifiReady = false,
+                dashboardReachable = false,
+                instrumentReady = false,
+                routeMode = RouteMode.NONE,
+                p2pTargetName = "",
+                connection = if (armed) "等待仪表恢复 · 正在重连 P2P…" else "等待仪表连接 · 正在查找 P2P 仪表…",
+                output = if (armed && output == null) "等待连接仪表" else it.output,
+            )
+        }
+        recoveryLog((if (armed) "正在自动重连 P2P 仪表 " else "自动待命：正在查找 P2P 仪表 ") + target.name())
+        p2p.connect(target, true)
+    }
+
+    private fun attemptHotspotRecovery() {
+        if (!hasIntent() || route != null || state.value.connecting) return
+        if (routeProbeInFlight) {
+            routeProbePending = true
+            return
+        }
+        routeProbeInFlight = true
+        runCatching { receiver.execute {
+            val result = runCatching {
+                val candidate = WifiRoute.current(this@ProjectionService)
+                val ssid = NetworkStatus.connectedSsid(this@ProjectionService)
+                val saved = rememberedHotspotSsid()
+                if (saved.isNotBlank() && ssid.isNotBlank() && !saved.equals(ssid, ignoreCase = true)) {
+                    error("当前 Wi-Fi 不是上次的仪表热点")
+                }
+                val next = applyDashIp(candidate)
+                val host = next.remote().hostAddress ?: error("读不到仪表地址")
+                if (!CarLifeAddresses.portOpen(host, 10930, 700)) error("等待仪表 10930 就绪")
+                next to ssid
+            }
+            main.post {
+                routeProbeInFlight = false
+                if (routeProbePending) {
+                    routeProbePending = false
+                    if (route == null && hasIntent()) triggerRouteRecoveryNow()
+                    return@post
+                }
+                if (!hasIntent() || route != null) return@post
+                val pair = result.getOrNull()
+                if (pair != null) {
+                    adoptHotspotRoute(pair.first, pair.second)
+                    return@post
+                }
+                val why = result.exceptionOrNull()?.message ?: "等待仪表 Wi-Fi"
+                if (connectSavedHotspotIfNeeded()) {
+                    mutableState.update { it.copy(connection = "正在重连上次仪表热点…") }
+                    return@post
+                }
+                updateWaitingState(if (armed) "等待仪表恢复…" else "等待仪表连接…")
+                recoveryLog((if (armed) "等待仪表恢复" else "等待仪表连接") + "（$why）")
+                scheduleRouteRecovery(why)
+            }
+        } }.onFailure { failure ->
+            routeProbeInFlight = false
+            if (hasIntent()) {
+                scheduleRouteRecovery(failure.message ?: "热点探测失败")
+            }
+        }
+    }
+
+    /** armed 状态下如果热点凭据还在且系统没自动回连，则重发 WifiNetworkSpecifier 请求。 */
+    private fun connectSavedHotspotIfNeeded(): Boolean {
+        if (!armed) return false
+        if (WifiConnector.isActive()) return false
+        val saved = rememberedHotspotSsid()
+        if (saved.isBlank() || !WifiConnector.hasRemembered(this)) return false
+        val current = NetworkStatus.connectedSsid(this)
+        if (current.isNotBlank() && current.equals(saved, ignoreCase = true)) return false
+        val now = SystemClock.elapsedRealtime()
+        if (savedHotspotAttempts >= 2 && now - lastSavedHotspotAttemptAt < 300_000) return false
+        if (lastSavedHotspotAttemptAt != 0L && now - lastSavedHotspotAttemptAt < 60_000) return false
+        savedHotspotAttempts++
+        lastSavedHotspotAttemptAt = now
+        val generation = ++wifiGeneration
+        recoveryLog("正在自动重连上次仪表热点 $saved…", force = true)
+        val started = WifiConnector.connectStored(
+            this,
+            onReady = { network ->
+                main.post {
+                    if (generation != wifiGeneration) return@post
+                    runCatching { applyDashIp(WifiRoute.from(this, network)) }
+                        .onSuccess { adoptHotspotRoute(it, saved, "热点自动重连") }
+                        .onFailure { failure ->
+                            val reason = "连接后读不到 IPv4：" + (failure.message ?: "未知原因")
+                            mutableState.update { it.copy(connecting = false, connection = reason) }
+                            record("[热点] 路由失败：" + (failure.message ?: failure.javaClass.simpleName))
+                            if (hasIntent()) scheduleRouteRecovery(reason)
+                        }
+                }
+            },
+            lostNetwork = { network ->
+                main.post {
+                    if (generation == wifiGeneration && (route == null || route?.network() == network)) {
+                        onRouteLost("仪表 Wi-Fi 已断开")
+                    }
+                }
+            },
+            onFailure = { reason ->
+                main.post {
+                    if (generation != wifiGeneration) return@post
+                    mutableState.update { it.copy(connecting = false, connection = reason) }
+                    recoveryLog("重连仪表热点失败：$reason")
+                    if (hasIntent()) scheduleRouteRecovery(reason)
+                }
+            },
+        )
+        if (!started) return false
+        mutableState.update { it.copy(connecting = true, connection = "正在重连上次仪表热点…") }
+        return true
     }
 
     // ------------------------------------------------------------ 仪表路由
@@ -265,15 +652,54 @@ class ProjectionService : Service() {
      * 本田仪表自己开热点、手机加入，所以不需要扫描：直接取当前 Wi-Fi 的本机 IPv4 与网关（.1）。
      * 对应 iOS 端 PxcConnection.gateway(for:)。
      */
-    internal fun connectWifi() {
-        if (state.value.connecting) return
-        if (routeMode == RouteMode.P2P || p2pActive) {
-            p2p.disconnect()
-            p2pActive = false
+    /** 切换路由前安静清理旧 P2P 状态，不触发自动恢复。 */
+    private fun detachP2pForSwitch() {
+        ignoreP2pCallbacks = true
+        val hadP2p = p2pActive || routeMode == RouteMode.P2P
+        p2pActive = false
+        if (routeMode == RouteMode.P2P) {
             route = null
             routeMode = RouteMode.NONE
-            mutableState.update { it.copy(routeMode = RouteMode.NONE, p2pTargetName = "") }
         }
+        if (hadP2p && ::p2p.isInitialized) runCatching { p2p.disconnect() }
+        ignoreP2pCallbacks = false
+    }
+
+    private fun adoptHotspotRoute(next: Route, ssid: String, logPrefix: String = "") {
+        cancelRouteRecovery()
+        cancelOutputRecovery()
+        if (routeMode == RouteMode.P2P || p2pActive) detachP2pForSwitch()
+        if (output != null) stopOutput("正在重新连接仪表…")
+        route = next
+        routeMode = RouteMode.HOTSPOT
+        p2pActive = false
+        savedHotspotAttempts = 0
+        lastSavedHotspotAttemptAt = 0L
+        val editor = settings.edit().putString("last_route", "hotspot").putBoolean(KEY_HAS_DASHBOARD, true)
+        if (ssid.isNotBlank()) editor.putString("dash_ssid", ssid)
+        editor.apply()
+        mutableState.update {
+            it.copy(
+                connecting = false,
+                wifiReady = true,
+                wifiName = ssid.ifBlank { it.wifiName },
+                routeMode = RouteMode.HOTSPOT,
+                p2pTargetName = "",
+                dashboardReachable = false,
+                instrumentReady = false,
+                connection = "Wi-Fi 路由已准备，尚未验证仪表",
+                output = if (hasIntent() && output == null) "等待连接仪表" else it.output,
+            )
+        }
+        record(if (logPrefix.isBlank()) "仪表路由：$next" else "$logPrefix 仪表路由：$next")
+        onRouteEstablished()
+        refreshDashboardReachability()
+    }
+
+    internal fun connectWifi() {
+        if (state.value.connecting) return
+        if (routeMode == RouteMode.P2P || p2pActive) detachP2pForSwitch()
+        settings.edit().putString("last_route", "hotspot").apply()
         record(WifiRoute.describe(this))
         mutableState.update { it.copy(connecting = true, connection = "正在读取当前 Wi-Fi…") }
         runCatching { WifiRoute.current(this) }
@@ -281,36 +707,28 @@ class ProjectionService : Service() {
                 val next = applyDashIp(base)
                 if (next == route && routeMode == RouteMode.HOTSPOT) {
                     mutableState.update { it.copy(connecting = false, wifiReady = true) }
-                    if (autoOutput && output == null) startOutput()
+                    onRouteEstablished()
                     refreshDashboardReachability()
                     return@onSuccess
                 }
-                cancelReconnect()
-                stopOutput()
-                route = next
-                routeMode = RouteMode.HOTSPOT
-                settings.edit().putString("last_route", "hotspot").apply()
-                record("仪表路由：" + next)
-                mutableState.update {
-                    it.copy(
-                        wifiReady = true,
-                        routeMode = RouteMode.HOTSPOT,
-                        p2pTargetName = "",
-                        dashboardReachable = false,
-                        connecting = false,
-                        connection = "Wi-Fi 路由已准备，尚未验证仪表",
-                        output = if (autoOutput) "等待连接仪表" else it.output,
-                    )
-                }
-                if (autoOutput) startOutput()
-                refreshDashboardReachability()
+                wifiGeneration++
+                WifiConnector.disconnect()
+                val ssid = NetworkStatus.connectedSsid(this)
+                if (ssid.isBlank()) settings.edit().remove("dash_ssid").apply()
+                adoptHotspotRoute(next, ssid)
             }
             .onFailure { failure ->
-                disconnect()
-                record(failure.message ?: "无法使用当前 Wi-Fi")
+                val message = failure.message ?: "无法使用当前 Wi-Fi"
+                record(message)
                 mutableState.update {
-                    it.copy(connecting = false, wifiReady = false, dashboardReachable = false, connection = failure.message ?: "无法使用当前 Wi-Fi")
+                    it.copy(
+                        connecting = false,
+                        wifiReady = false,
+                        dashboardReachable = false,
+                        connection = message,
+                    )
                 }
+                if (hasIntent()) scheduleRouteRecovery(message)
             }
     }
 
@@ -340,13 +758,20 @@ class ProjectionService : Service() {
             record("P2P 已连接 " + target.name())
             return
         }
-        cancelReconnect()
-        stopOutput()
+        cancelRouteRecovery()
+        cancelOutputRecovery()
         if (routeMode == RouteMode.HOTSPOT) {
+            wifiGeneration++
             WifiConnector.disconnect()
-            route = null
-            routeMode = RouteMode.NONE
         }
+        if (output != null) stopOutput("正在切换 P2P 仪表…")
+        route = null
+        routeMode = RouteMode.NONE
+        settings.edit().putString("last_route", "p2p")
+            .putString("p2p_name", target.name())
+            .putString("p2p_mac", target.mac())
+            .putBoolean(KEY_HAS_DASHBOARD, true)
+            .apply()
         p2pActive = true
         mutableState.update {
             it.copy(
@@ -357,49 +782,39 @@ class ProjectionService : Service() {
                 routeMode = RouteMode.NONE,
                 p2pTargetName = "",
                 connection = "正在查找 " + target.name() + "…",
-                output = if (autoOutput) "等待连接仪表" else it.output,
+                output = if (hasIntent() && output == null) "等待连接仪表" else it.output,
             )
         }
         p2p.connect(target, false)
     }
 
     private fun onP2pRoute(target: Target?, next: Route?) {
+        if (ignoreP2pCallbacks) return
+        p2pActive = false
         if (next == null) {
-            p2pActive = false
-            if (routeMode != RouteMode.P2P) return
-            cancelReconnect()
-            stopOutput()
-            route = null
-            routeMode = RouteMode.NONE
-            mutableState.update {
-                it.copy(
-                    wifiReady = false,
-                    dashboardReachable = false,
-                    instrumentReady = false,
-                    connecting = false,
-                    routeMode = RouteMode.NONE,
-                    p2pTargetName = "",
-                    connection = "仪表未连接",
-                    output = "投屏已停止",
-                )
+            if (routeMode != RouteMode.P2P && route == null) {
+                if (!hasIntent()) releaseForegroundIfIdle()
+                return
             }
-            record("P2P 路由已断开")
-            releaseForegroundIfIdle()
+            onRouteLost("P2P 链路已断开", fromP2pCallback = true)
             return
         }
-        cancelReconnect()
-        stopOutput()
-        if (routeMode == RouteMode.HOTSPOT) WifiConnector.disconnect()
+        cancelRouteRecovery()
+        cancelOutputRecovery()
+        if (routeMode == RouteMode.HOTSPOT) {
+            wifiGeneration++
+            WifiConnector.disconnect()
+        }
+        if (output != null) stopOutput("正在切换仪表路由…")
         route = next
         routeMode = RouteMode.P2P
         p2pActive = true
         val name = target?.name().orEmpty()
-        settings.edit().putString("last_route", "p2p").apply()
+        val editor = settings.edit().putString("last_route", "p2p").putBoolean(KEY_HAS_DASHBOARD, true)
         if (target != null) {
-            settings.edit().putString("p2p_name", target.name())
-                .putString("p2p_mac", target.mac()).apply()
+            editor.putString("p2p_name", target.name()).putString("p2p_mac", target.mac())
         }
-        val waiting = autoOutput && output == null
+        editor.apply()
         mutableState.update {
             it.copy(
                 wifiReady = true,
@@ -410,11 +825,11 @@ class ProjectionService : Service() {
                 instrumentReady = false,
                 connecting = false,
                 connection = "P2P 已连接 " + name,
-                output = if (waiting) "等待连接仪表" else it.output,
+                output = if (hasIntent() && output == null) "等待连接仪表" else it.output,
             )
         }
-        record("P2P 路由：" + next)
-        if (waiting) startOutput()
+        record("P2P 路由：$next")
+        onRouteEstablished()
         refreshDashboardReachability()
     }
 
@@ -432,11 +847,15 @@ class ProjectionService : Service() {
         return checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED
     }
 
-    /** 应用启动/进入 WiFi 页时自动重连上次的 P2P 仪表，避免第二次还要手动扫描选择。 */
+    /** 进入 WiFi 页时触发上次 P2P 仪表连接；自动待命/恢复时立即触发一次恢复探测。 */
     internal fun reconnectRememberedP2p(): Boolean {
-        if (route != null || state.value.connecting) return false
+        if (route != null || state.value.connecting || p2pActive) return false
         val target = rememberedP2pTarget() ?: return false
         if (!hasP2pPermission()) return false
+        if (hasIntent()) {
+            triggerRouteRecoveryNow()
+            return true
+        }
         p2pActive = true
         p2p.connect(target, true)
         return true
@@ -503,18 +922,17 @@ class ProjectionService : Service() {
         }
         settings.edit().putString("dash_ip", ip).apply()
         route = route?.network()?.let { network -> runCatching { applyDashIp(WifiRoute.from(this, network)) }.getOrNull() }
-        cancelReconnect()
+        cancelRouteRecovery()
         mutableState.update { it.copy(dashIp = ip, wifiReady = route != null, dashboardReachable = false, instrumentReady = false,
             connection = if (route != null) "Wi-Fi 路由已准备，尚未验证仪表" else "仪表未连接") }
         record(if (ip.isBlank()) "仪表 IP：自动（网关）" else "仪表 IP：$ip")
         refreshDashboardReachability()
+        if (route == null && hasIntent()) triggerRouteRecoveryNow()
     }
 
     /**
-     * 扫码连仪表热点：只负责把手机连上这个 Wi-Fi。
-     *
-     * <p>不自动启动 CarLife、不自动投屏；用户回首页点「启动」时，
-     * 才按这条 [Route] 去连仪表。
+     * 扫码连仪表热点：把手机连上这个 Wi-Fi，并记住凭据/提交系统热点建议。
+     * 如果已开启自动投屏或正在投屏恢复，连上后会按当前意图自动开始投屏。
      */
     internal fun connectScanned(wifi: QrWifi.Wifi) {
         record("[QR] 扫码：" + wifi.ssid + "（" + wifi.authLabel + "）")
@@ -522,9 +940,39 @@ class ProjectionService : Service() {
             record("[QR] 正在连接中，忽略重复扫码")
             return
         }
-        disconnect()
-        val generation = wifiGeneration
-        mutableState.update { it.copy(connecting = true, connection = "正在连接 " + wifi.ssid + "…") }
+        val generation = ++wifiGeneration
+        WifiConnector.disconnect()
+        cancelRouteRecovery()
+        cancelOutputRecovery()
+        savedHotspotAttempts = 0
+        lastSavedHotspotAttemptAt = 0L
+        settings.edit().putString("last_route", "hotspot").apply()
+        if (routeMode == RouteMode.P2P || p2pActive) detachP2pForSwitch()
+        if (output != null) stopOutput("正在切换仪表路由…")
+        route = null
+        routeMode = RouteMode.NONE
+        mutableState.update {
+            it.copy(
+                connecting = true,
+                wifiReady = false,
+                dashboardReachable = false,
+                instrumentReady = false,
+                routeMode = RouteMode.NONE,
+                p2pTargetName = "",
+                connection = "正在连接 " + wifi.ssid + "…",
+                output = if (hasIntent() && output == null) "等待连接仪表" else it.output,
+            )
+        }
+        startWifiRequest(wifi, generation, "QR", remember = true)
+    }
+
+    private fun startWifiRequest(
+        wifi: QrWifi.Wifi,
+        generation: Long,
+        tag: String,
+        remember: Boolean,
+    ) {
+        var rememberedOnce = false
         val started = WifiConnector.connect(
             this, wifi,
             onReady = { network ->
@@ -532,62 +980,108 @@ class ProjectionService : Service() {
                     if (generation != wifiGeneration) return@post
                     runCatching { applyDashIp(WifiRoute.from(this, network)) }
                         .onSuccess { next ->
-                            route = next
-                            routeMode = RouteMode.HOTSPOT
-                            p2pActive = false
-                            settings.edit().putString("dash_ssid", wifi.ssid)
-                                .putString("last_route", "hotspot").apply()
-                            mutableState.update {
-                                it.copy(
-                                    connecting = false,
-                                    wifiReady = true,
-                                    routeMode = RouteMode.HOTSPOT,
-                                    p2pTargetName = "",
-                                    connection = "已加入 Wi-Fi " + wifi.ssid + "（尚未连接仪表）",
-                                )
+                            if (remember && !rememberedOnce) {
+                                rememberedOnce = true
+                                record("[$tag] " + WifiConnector.rememberAndSuggest(this, wifi))
                             }
-                            record("[QR] 仪表路由：" + next + "；只连 Wi-Fi，投屏等用户点启动")
-                            reconnectAttempts = 0
+                            adoptHotspotRoute(next, wifi.ssid, "[$tag]")
                         }
                         .onFailure { failure ->
+                            val reason = "连接后读不到 IPv4：" + (failure.message ?: "未知原因")
                             mutableState.update {
-                                it.copy(
-                                    connecting = false,
-                                    wifiReady = false,
-                                    connection = "连接后读不到 IPv4：" + (failure.message ?: "未知原因"),
-                                )
+                                it.copy(connecting = false, wifiReady = false, connection = reason)
                             }
-                            record("[QR] 路由失败：" + (failure.message ?: failure.javaClass.simpleName))
+                            record("[$tag] 路由失败：" + (failure.message ?: failure.javaClass.simpleName))
+                            if (hasIntent()) scheduleRouteRecovery(reason)
                         }
                 }
             },
             lostNetwork = { network -> main.post {
-                if (generation == wifiGeneration && (route == null || route?.network() == network)) loseRoute()
+                if (generation == wifiGeneration && (route == null || route?.network() == network)) {
+                    onRouteLost("仪表 Wi-Fi 已断开")
+                }
             } },
             onFailure = { reason ->
                 main.post {
                     if (generation != wifiGeneration) return@post
                     mutableState.update { it.copy(connecting = false, wifiReady = false, connection = reason) }
-                    record("[QR] " + reason)
+                    record("[$tag] $reason")
+                    if (hasIntent()) scheduleRouteRecovery(reason)
                 }
             },
         )
         if (!started) mutableState.update { it.copy(connecting = false) }
     }
 
-    private fun loseRoute() {
-        disconnect()
-        mutableState.update { it.copy(connection = "仪表 Wi-Fi 已断开") }
-        record("仪表 Wi-Fi 已断开，请重新连接")
+    /** 仪表路由丢失：有投屏意图就只关闭旧输出并等待自动恢复，不清理用户意图。 */
+    private fun onRouteLost(reason: String, fromP2pCallback: Boolean = false) {
+        val wasP2p = fromP2pCallback || routeMode == RouteMode.P2P
+        val hadRoute = route != null || routeMode != RouteMode.NONE || output != null
+        cancelOutputRecovery()
+        cancelRouteRecovery()
+        val session = output
+        if (session != null) {
+            output = null
+            session.stop()
+            source?.enableInstrument(false)
+        }
+        if (wasP2p && !fromP2pCallback && ::p2p.isInitialized) detachP2pForSwitch()
+        p2pActive = false
+        route = null
+        routeMode = RouteMode.NONE
+        if (hasIntent()) {
+            ensureForeground()
+            updateForegroundText("等待仪表恢复（自动重连中）")
+            mutableState.update {
+                it.copy(
+                    wifiReady = false,
+                    dashboardReachable = false,
+                    instrumentReady = false,
+                    connecting = false,
+                    routeMode = RouteMode.NONE,
+                    p2pTargetName = "",
+                    outputRunning = false,
+                    output = "等待仪表恢复",
+                    connection = "等待仪表恢复…",
+                )
+            }
+            record("$reason · 保持自动恢复意图，等待仪表重新连接")
+            scheduleRouteRecovery(reason)
+        } else {
+            mutableState.update {
+                it.copy(
+                    wifiReady = false,
+                    dashboardReachable = false,
+                    instrumentReady = false,
+                    connecting = false,
+                    routeMode = RouteMode.NONE,
+                    p2pTargetName = "",
+                    outputRunning = false,
+                    output = if (hadRoute) "投屏已停止" else it.output,
+                    connection = reason,
+                )
+            }
+            if (WifiConnector.isActive()) {
+                WifiConnector.disconnect()
+            }
+            record("$reason · 仪表已断开")
+            releaseForegroundIfIdle()
+        }
     }
 
+    /** 界面「断开仪表」：主动停止投屏意图，之后车机再开机也不自动连。 */
     internal fun disconnect() {
         wifiGeneration++
+        clearIntent()
+        cancelAllRecovery()
         WifiConnector.disconnect()
-        cancelReconnect()
-        autoOutput = false
-        stopOutput()
-        if (p2pActive || routeMode == RouteMode.P2P) p2p.disconnect()
+        val session = output
+        if (session != null) {
+            output = null
+            session.stop()
+            source?.enableInstrument(false)
+        }
+        if (routeMode == RouteMode.P2P || p2pActive) detachP2pForSwitch()
         p2pActive = false
         route = null
         routeMode = RouteMode.NONE
@@ -601,9 +1095,10 @@ class ProjectionService : Service() {
                 p2pTargetName = "",
                 connection = "仪表未连接",
                 output = "投屏已停止",
+                outputRunning = false,
             )
         }
-        record("已断开仪表路由")
+        record("已断开仪表路由（已停止自动重连）")
         releaseForegroundIfIdle()
     }
 
@@ -752,6 +1247,13 @@ class ProjectionService : Service() {
         appendLine("仪表路由: " + (active?.let { it.iface() + " " + it.local().hostAddress + " → " + it.remote().hostAddress } ?: "未连接")
             + " · " + current.connection)
         appendLine("投屏: " + current.output + " · 运行=" + current.outputRunning)
+        appendLine("自动恢复: " + when {
+            armed -> "投屏中/等待仪表恢复"
+            standby -> "自动待命等待仪表"
+            else -> "关闭"
+        } + " · 自动投屏=" + if (autoWait) "开" else "关" +
+            " · 上次路由=" + (settings.getString("last_route", "hotspot") ?: "hotspot") +
+            " · 记忆热点=" + rememberedHotspotSsid().ifBlank { "无" })
         appendLine("Wi-Fi 路由就绪=" + current.wifiReady + " · 仪表会话就绪=" + current.instrumentReady)
         if (current.p2pPeers.isNotEmpty()) appendLine("P2P 扫描: " + current.p2pPeers.joinToString("、") { it.name + "(" + it.address + ")" })
         appendLine("CarLife 端口: " + if (current.carLifeRunning) {
@@ -785,10 +1287,15 @@ class ProjectionService : Service() {
         return null
     }
 
-    internal fun startCarLife(withInstrument: Boolean = false, beforeConnect: () -> Unit = {}) {
+    internal fun startCarLife(
+        withInstrument: Boolean = false,
+        autoRecover: Boolean = false,
+        beforeConnect: () -> Unit = {},
+    ) {
         if (source != null) return
-        cancelReconnect()
-        keepRunning()
+        if (withInstrument) arm()
+        cancelSourceRecovery(resetAttempt = false)
+        ensureForeground()
         // 优先按上次学到的车机尺寸申请源画布，减少手机端解码/缩放压力；
         // 开启高德完整地图时改用高清等比画布，保证虚拟屏能完整显示高德与输入法。
         val remembered = LearnedSizes.lookup(this)
@@ -809,11 +1316,16 @@ class ProjectionService : Service() {
             CarLifeSession(canvasWidth, canvasHeight, state.value.fps)
         }
         source = session
-        autoOutput = withInstrument
         session.attach(previewSurface)
         mutableState.update {
-            it.copy(sessionId = it.sessionId + 1, sourceLinked = false, carLifeRunning = true,
-                carLifeFirstFrame = false, fullAmapPending = false, source = "在车联 App 里进入「无线连接」…")
+            it.copy(
+                sessionId = it.sessionId + 1,
+                sourceLinked = false,
+                carLifeRunning = true,
+                carLifeFirstFrame = false,
+                fullAmapPending = false,
+                source = "在车联 App 里进入「无线连接」…",
+            )
         }
         // Launch the phone-side app on the UI thread before opening any session sockets.
         beforeConnect()
@@ -825,7 +1337,7 @@ class ProjectionService : Service() {
                 + " 监听（最多 3 分钟，可手动打开）")
             session.start()
         }
-        if (autoOutput) prepareInstrument()
+        if (withInstrument || armed) prepareInstrument(autoRecover)
         main.postDelayed({
             if (source === session && !session.hasPicture) {
                 receiver.execute { session.requestKeyframe() }
@@ -838,55 +1350,160 @@ class ProjectionService : Service() {
         }, 240_000)
     }
 
-    private fun prepareInstrument() {
+    /** 后台自动重建源时由服务自身尝试拉起车联 App；Android 10+ 被系统拦时记录下来等端口/通知兜底。 */
+    private fun launchCarLifeFromService() {
+        if (Build.VERSION.SDK_INT >= 29 && settings.getBoolean("full_amap", false)) {
+            setFullAmapPending(true)
+        }
+        val current = state.value
+        val opened = SenderRouter.launch(
+            this,
+            current.dashWidth to current.dashHeight,
+            force = false,
+        ) { message -> record(message) }
+        if (!opened) {
+            record("[SENDER] 自动恢复未能拉起车联 App，等待其端口恢复或手动打开")
+            updateForegroundText("需要打开车联 App 恢复投屏")
+        }
+    }
+
+    private fun prepareInstrument(autoRecover: Boolean = false) {
         if (route != null) {
-            startOutput()
+            if (armed && output == null && source != null) startOutput()
             return
         }
-        val remembered = rememberedP2pTarget()
-        if (remembered != null && hasP2pPermission()) {
-            mutableState.update {
-                it.copy(output = if (state.value.connecting) "等待连接仪表" else "正在连接 P2P 仪表",
-                    connection = if (state.value.connecting) it.connection else "正在重连 " + remembered.name() + "…")
+        if (!armed) return
+        if (settings.getString("last_route", "hotspot") == "p2p" && rememberedP2pTarget() != null) {
+            if (!hasP2pPermission()) {
+                recoveryLog("缺少附近设备/定位权限，无法自动重连 P2P 仪表")
+                scheduleRouteRecovery("缺少 P2P 权限")
+                return
             }
-            if (state.value.connecting) {
+            if (p2pActive || state.value.connecting) {
                 record("CarLife 自动输出 · 等待 P2P 自动重连完成")
                 return
             }
-            record("CarLife 自动输出 · 重连上次 P2P 仪表 " + remembered.name())
-            p2pActive = true
-            p2p.connect(remembered, true)
+            attemptP2pRecovery()
             return
         }
-        mutableState.update { it.copy(output = if (state.value.connecting) "等待连接仪表" else "正在连接仪表热点") }
-        record("CarLife 自动输出 · 使用当前 Wi-Fi 仪表热点")
-        if (!state.value.connecting) connectWifi()
+        mutableState.update {
+            it.copy(
+                output = if (state.value.connecting) "等待连接仪表" else "正在连接仪表热点",
+            )
+        }
+        if (autoRecover) {
+            record("CarLife 自动输出 · 等待当前 Wi-Fi 上的仪表")
+            cancelRouteRecovery()
+            triggerRouteRecoveryNow()
+        } else {
+            record("CarLife 自动输出 · 使用当前 Wi-Fi 仪表热点")
+            if (!state.value.connecting) connectWifi()
+        }
     }
 
     /** 启动后一直没画面时，重建 CarLife 会话（由界面在重新拉起车联后调用）。 */
     internal fun reconnectCarLife(beforeConnect: () -> Unit = {}) {
-        val current = source ?: return
-        val resumeOutput = autoOutput
-        finishSource(current, "正在重新连接 CarLife…")
-        startCarLife(withInstrument = resumeOutput, beforeConnect = beforeConnect)
+        val current = source
+        if (current == null && !armed) return
+        cancelSourceRecovery()
+        if (current != null) {
+            source = null
+            stopOutput("正在重新连接 CarLife…")
+            current.close()
+            mutableState.update {
+                it.copy(
+                    sourceLinked = false,
+                    carLifeRunning = false,
+                    carLifeFirstFrame = false,
+                    fullAmapPending = false,
+                    source = "正在重新连接 CarLife…",
+                )
+            }
+            record("正在重新连接 CarLife…")
+        }
+        startCarLife(withInstrument = armed, beforeConnect = beforeConnect)
     }
 
+    /** 用户主动「停止投屏」：清除自动恢复意图，之后再连上车机也不自动恢复。 */
     internal fun stopCarLife() {
-        source?.let { finishSource(it, "CarLife 已停止") }
+        clearIntent()
+        cancelAllRecovery()
+        val current = source
+        source = null
+        if (output != null) stopOutput("投屏已停止")
+        if (current != null) {
+            current.close()
+            mutableState.update {
+                it.copy(
+                    sourceLinked = false,
+                    carLifeRunning = false,
+                    carLifeFirstFrame = false,
+                    fullAmapPending = false,
+                    source = "CarLife 已停止",
+                    output = "投屏已停止",
+                )
+            }
+            record("CarLife 已停止（已停止自动重连）")
+        } else {
+            mutableState.update { it.copy(output = "投屏已停止") }
+            record("已停止投屏（已停止自动重连）")
+        }
+        releaseForegroundIfIdle()
     }
 
     private fun finishSource(session: CarLifeEngine, message: String) {
         if (source !== session) return
         source = null
-        cancelReconnect()
-        autoOutput = false
-        stopOutput()
-        mutableState.update { it.copy(output = "投屏已停止") }
+        val shouldRecover = armed
+        val active = output
+        if (active != null) {
+            output = null
+            active.stop()
+            mutableState.update { it.copy(outputRunning = false, instrumentReady = false) }
+        } else {
+            mutableState.update { it.copy(outputRunning = false, instrumentReady = false) }
+        }
         session.close()
-        mutableState.update { it.copy(sourceLinked = false, carLifeRunning = false, carLifeFirstFrame = false,
-            fullAmapPending = false, source = message) }
+        mutableState.update {
+            it.copy(
+                sourceLinked = false,
+                carLifeRunning = false,
+                carLifeFirstFrame = false,
+                fullAmapPending = false,
+                source = message,
+            )
+        }
         record(message)
-        releaseForegroundIfIdle()
+        if (shouldRecover) {
+            ensureForeground()
+            updateForegroundText("等待 CarLife 重建…")
+            mutableState.update {
+                it.copy(
+                    output = "等待 CarLife 重建…",
+                    connection = if (route != null) "等待 CarLife 重建…" else "等待仪表恢复…",
+                )
+            }
+            scheduleSourceRecovery(message)
+        } else {
+            mutableState.update { it.copy(output = "投屏已停止") }
+            releaseForegroundIfIdle()
+        }
+    }
+
+    private fun scheduleSourceRecovery(reason: String) {
+        if (!armed || source != null) return
+        if (sourceRetryTask != null) return
+        val delay = ReconnectPolicy.sourceDelayMs(sourceRetryAttempt)
+        sourceRetryAttempt++
+        recoveryLog("CarLife 源已断开，${delay / 1000} 秒后自动重建（$reason）")
+        val task = Runnable {
+            sourceRetryTask = null
+            if (armed && source == null) {
+                startCarLife(withInstrument = true, beforeConnect = { launchCarLifeFromService() }, autoRecover = true)
+            }
+        }
+        sourceRetryTask = task
+        main.postDelayed(task, delay)
     }
 
     // ------------------------------------------------------------ 投屏
@@ -894,10 +1511,11 @@ class ProjectionService : Service() {
     internal fun startOutput() {
         val target = route ?: return
         if (source == null || output != null) return
-        autoOutput = true
-        reconnectTask?.let(main::removeCallbacks)
-        reconnectTask = null
-        keepRunning()
+        if (!armed) arm()
+        cancelOutputRecovery()
+        ensureForeground()
+        acquireLinkLocks()
+        updateForegroundText("投屏会话运行中")
         lateinit var session: InstrumentOutput
         var failed: String? = null
         var nextOutputLogAt = 0L
@@ -927,8 +1545,12 @@ class ProjectionService : Service() {
             onFinished = {
                 main.post {
                     if (output !== session) return@post
-                    stopOutput(failed ?: "仪表投屏会话已结束")
-                    maybeReconnect(failed)
+                    val reason = failed ?: "仪表投屏会话已结束"
+                    stopOutput(reason)
+                    if (armed) {
+                        if (route == null) scheduleRouteRecovery(reason)
+                        else scheduleOutputRecovery(reason)
+                    }
                 }
             },
             onNegotiated = { width, height ->
@@ -944,7 +1566,9 @@ class ProjectionService : Service() {
             onLearned = { width, height, huid, name ->
                 main.post {
                     if (output !== session) return@post
-                    reconnectAttempts = 0
+                    outputRetryAttempt = 0
+                    routeRetryAttempt = 0
+                    sourceRetryAttempt = 0
                     LearnedSizes.remember(this, huid, name, width, height)
                     mutableState.update {
                         it.copy(instrumentReady = true, connection = "仪表会话已就绪（已发送画面）", learned = learnedLabel(), dashWidth = width, dashHeight = height)
@@ -970,35 +1594,38 @@ class ProjectionService : Service() {
         sender.execute { session.run() }
     }
 
-    /**
-     * 链路被系统/仪表掐断后自动重连：CarLife 还活着、路由还在时最多重试 5 次，
-     * 间隔 1/2/4/8/16 秒。用户主动停止（pauseOutput）不会触发。
-     */
-    private fun maybeReconnect(failed: String?) {
-        val expectedSource = source ?: return
-        val expectedRoute = route ?: return
-        if (failed == null || !autoOutput || reconnectAttempts >= 5 || reconnectTask != null) return
-        val delay = 1000L shl reconnectAttempts
-        reconnectAttempts++
-        record("链路中断，${delay / 1000} 秒后自动重连（第 ${reconnectAttempts}/5 次）")
-        val task = Runnable {
-            reconnectTask = null
-            if (autoOutput && source === expectedSource && route === expectedRoute && output == null) startOutput()
+    private fun scheduleOutputRecovery(reason: String) {
+        if (!armed || output != null) return
+        if (route == null) {
+            scheduleRouteRecovery(reason)
+            return
         }
-        reconnectTask = task
+        if (outputRetryTask != null) return
+        val delay = ReconnectPolicy.outputDelayMs(outputRetryAttempt)
+        outputRetryAttempt++
+        recoveryLog("投屏会话中断，${delay / 1000} 秒后自动重连（$reason）")
+        val task = Runnable {
+            outputRetryTask = null
+            if (!armed || output != null || route == null) return@Runnable
+            if (source == null) scheduleSourceRecovery("CarLife 源不可用")
+            else startOutput()
+        }
+        outputRetryTask = task
         main.postDelayed(task, delay)
     }
 
-    private fun cancelReconnect() {
-        reconnectTask?.let(main::removeCallbacks)
-        reconnectTask = null
-        reconnectAttempts = 0
-    }
-
+    /** 用户主动「停止投屏」：只关输出，同时清除自动恢复意图；保留已启动的 CarLife 预览会话。 */
     internal fun pauseOutput() {
-        cancelReconnect()
-        autoOutput = false
-        stopOutput()
+        clearIntent()
+        cancelAllRecovery()
+        stopOutput("投屏已停止")
+        mutableState.update {
+            it.copy(
+                connection = if (route != null) it.connection else "仪表未连接",
+            )
+        }
+        record("已停止投屏（已停止自动重连）")
+        releaseForegroundIfIdle()
     }
 
     private fun stopOutput(message: String = "投屏已停止") {
@@ -1012,6 +1639,7 @@ class ProjectionService : Service() {
                 instrumentReady = false,
                 output = message,
                 connection = when {
+                    hasIntent() && route == null -> "等待仪表恢复…"
                     it.routeMode == RouteMode.P2P -> if (it.p2pTargetName.isNotBlank())
                         "P2P 已连接 " + it.p2pTargetName else "P2P 路由已准备"
                     it.wifiReady -> "Wi-Fi 路由已准备，尚未验证仪表"
@@ -1063,6 +1691,7 @@ class ProjectionService : Service() {
      * 容易在熄屏或后台时回收 Wi-Fi，表现为 `Software caused connection abort`。
      */
     private fun acquireLinkLocks() {
+        if (wifiLock != null && wakeLock != null) return
         runCatching {
             if (wifiLock == null) {
                 val wifi = applicationContext.getSystemService(android.net.wifi.WifiManager::class.java)
@@ -1085,36 +1714,64 @@ class ProjectionService : Service() {
         wakeLock = null
     }
 
-    private fun keepRunning() {
-        if (foreground) return
-        startService(Intent(this, ProjectionService::class.java))
-        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        val stop = PendingIntent.getService(this, 0, Intent(this, ProjectionService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
-        val notification = Notification.Builder(this, CHANNEL)
+    private fun buildNotification(text: String): Notification {
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
+        )
+        val stop = PendingIntent.getService(
+            this, 0, Intent(this, ProjectionService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE,
+        )
+        return Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_slideshow)
             .setContentTitle(Brand.NAME)
-            .setContentText(Brand.TAGLINE + " · 会话运行中")
+            .setContentText(Brand.TAGLINE + " · " + text)
             .setContentIntent(open)
             .setOngoing(true)
             .addAction(Notification.Action.Builder(null, "停止", stop).build())
             .build()
-        startForeground(1, notification)
-        foreground = true
-        acquireLinkLocks()
+    }
+
+    private fun ensureForeground() {
+        if (!foreground) {
+            startService(Intent(this, ProjectionService::class.java))
+            startForeground(1, buildNotification(notificationText))
+            foreground = true
+        }
+        if (source != null || output != null || armed) acquireLinkLocks()
+    }
+
+    @SuppressLint("NotificationPermission")
+    private fun updateForegroundText(text: String) {
+        if (notificationText == text) return
+        notificationText = text
+        if (foreground) {
+            runCatching {
+                getSystemService(NotificationManager::class.java)?.notify(1, buildNotification(text))
+            }
+        }
     }
 
     private fun releaseForegroundIfIdle() {
-        if (source == null && output == null && foreground) {
-            foreground = false
-            releaseLinkLocks()
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+        if (source == null && output == null && !armed && !standby) {
+            if (foreground) {
+                foreground = false
+                releaseLinkLocks()
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            } else if (wifiLock != null || wakeLock != null) {
+                releaseLinkLocks()
+            }
         }
+    }
+
+    private fun disarmAndStopAll() {
+        disconnect()
+        stopCarLife()
     }
 
     override fun onDestroy() {
         wifiGeneration++
-        cancelReconnect()
+        cancelAllRecovery()
         if (monitoring) runCatching { networks?.unregisterNetworkCallback(networkMonitor) }
         WifiConnector.disconnect()
         if (::p2p.isInitialized) {
@@ -1315,6 +1972,7 @@ class ProjectionService : Service() {
                 if (key && sps != null && pps != null && !hasPicture) {
                     hasPicture = true
                     dispatch {
+                        sourceRetryAttempt = 0
                         mutableState.update { it.copy(carLifeFirstFrame = true) }
                         record("CarLife 已接收首个完整关键帧")
                     }
@@ -1344,7 +2002,7 @@ class ProjectionService : Service() {
             dispatch {
                 if (output !== expectedOutput) return@dispatch
                 record(message)
-                if (autoOutput && decoderRecoveries < 2) {
+                if (armed && decoderRecoveries < 2) {
                     decoderRecoveries++
                     record("仪表解码器恢复（第 " + decoderRecoveries + "/2 次），等待新关键帧")
                     enableInstrument(true)
@@ -1637,6 +2295,7 @@ class ProjectionService : Service() {
                 if (key && sps != null && pps != null && !hasPicture) {
                     hasPicture = true
                     dispatch {
+                        sourceRetryAttempt = 0
                         mutableState.update { it.copy(carLifeFirstFrame = true) }
                         record("CarOne 已接收首个完整关键帧")
                     }
@@ -1656,7 +2315,7 @@ class ProjectionService : Service() {
             dispatch {
                 if (output !== expectedOutput) return@dispatch
                 record(message)
-                if (autoOutput && decoderRecoveries < 2) {
+                if (armed && decoderRecoveries < 2) {
                     decoderRecoveries++
                     record("仪表解码器恢复（第 " + decoderRecoveries + "/2 次），等待新关键帧")
                     enableInstrument(true)
@@ -1781,5 +2440,8 @@ class ProjectionService : Service() {
         const val CARLIFE_DEFAULT_HEIGHT = 432
         private const val CHANNEL = "projection"
         private const val STOP = "com.hondadash.app.STOP_PROJECTION"
+        private const val KEY_ARMED = "auto_armed"
+        private const val KEY_AUTO_WAIT = "auto_wait"
+        private const val KEY_HAS_DASHBOARD = "has_dashboard"
     }
 }
