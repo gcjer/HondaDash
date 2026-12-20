@@ -134,10 +134,12 @@ internal data class ProjectionState(
     val resolutionMode: CarLifeResolutionMode = DEFAULT_CARLIFE_RESOLUTION_MODE,
     /** 用户已发起投屏：断线/仪表重启期间保持自动恢复意图。 */
     val armed: Boolean = false,
-    /** 打开 App 后自动等待上次仪表，连上后自动开始投屏。 */
-    val autoWait: Boolean = true,
+    /** 打开 App 后自动等待上次仪表，连上后自动开始投屏（默认关闭）。 */
+    val autoWait: Boolean = false,
     /** 当前处于自动待命（尚未开始投屏，等待仪表出现）。 */
     val waitingForDashboard: Boolean = false,
+    /** 服务请求前台 Activity 拉起车联 App 的递增序号。 */
+    val carLifeLaunchRequest: Long = 0,
 
     val logs: List<String> = emptyList(),
 )
@@ -170,7 +172,7 @@ class ProjectionService : Service() {
     private var wakeLock: android.os.PowerManager.WakeLock? = null
     private var armed = false
     private var standby = false
-    private var autoWait = true
+    private var autoWait = false
     @Volatile private var probingDashboard = false
     private var routeRetryAttempt = 0
     private var routeRetryTask: Runnable? = null
@@ -224,7 +226,7 @@ class ProjectionService : Service() {
     override fun onCreate() {
         super.onCreate()
         armed = settings.getBoolean(KEY_ARMED, false)
-        autoWait = settings.getBoolean(KEY_AUTO_WAIT, true)
+        autoWait = settings.getBoolean(KEY_AUTO_WAIT, false)
         monitoring = runCatching {
             requireNotNull(networks).registerNetworkCallback(android.net.NetworkRequest.Builder()
                 .removeCapability(android.net.NetworkCapabilities.NET_CAPABILITY_TRUSTED)
@@ -300,7 +302,7 @@ class ProjectionService : Service() {
         if (intent == null) {
             // 系统重建服务（START_STICKY）时恢复用户投屏意图。
             armed = armed || settings.getBoolean(KEY_ARMED, false)
-            autoWait = settings.getBoolean(KEY_AUTO_WAIT, true)
+            autoWait = settings.getBoolean(KEY_AUTO_WAIT, false)
             publishIntentState()
             if (armed) main.post { resumeArmedSession() }
             else if (autoWait && hasRememberedDashboard()) main.post { startStandby() }
@@ -358,15 +360,19 @@ class ProjectionService : Service() {
     private fun resumeArmedSession() {
         if (!armed) return
         ensureForeground()
-        updateForegroundText("投屏会话运行中")
+        if (route == null) {
+            updateForegroundText("等待仪表恢复（自动重连中）")
+            triggerRouteRecoveryNow()
+            return
+        }
         if (source == null) {
             if (sourceRetryTask == null) {
-                startCarLife(withInstrument = true, beforeConnect = { launchCarLifeFromService() }, autoRecover = true)
+                startCarLife(withInstrument = true, beforeConnect = { requestCarLifeLaunch() }, autoRecover = true)
             }
-        } else if (route == null) {
-            triggerRouteRecoveryNow()
         } else if (output == null) {
-            startOutput()
+            maybeStartOutputWhenSourceReady()
+        } else {
+            updateForegroundText("投屏会话运行中")
         }
     }
 
@@ -410,9 +416,9 @@ class ProjectionService : Service() {
         updateForegroundText("投屏会话运行中")
         record("已检测到仪表，自动开始投屏")
         if (source == null) {
-            startCarLife(withInstrument = true, beforeConnect = { launchCarLifeFromService() }, autoRecover = true)
+            startCarLife(withInstrument = true, beforeConnect = { requestCarLifeLaunch() }, autoRecover = true)
         } else if (output == null) {
-            startOutput()
+            maybeStartOutputWhenSourceReady()
         }
     }
 
@@ -423,9 +429,9 @@ class ProjectionService : Service() {
         if (armed) {
             if (source == null) {
                 cancelSourceRecovery()
-                startCarLife(withInstrument = true, beforeConnect = { launchCarLifeFromService() }, autoRecover = true)
+                startCarLife(withInstrument = true, beforeConnect = { requestCarLifeLaunch() }, autoRecover = true)
             } else if (output == null) {
-                startOutput()
+                maybeStartOutputWhenSourceReady()
             }
         } else if (standby || (autoWait && !autoStartSuppressed)) {
             beginAutoProjection()
@@ -1350,26 +1356,27 @@ class ProjectionService : Service() {
         }, 240_000)
     }
 
-    /** 后台自动重建源时由服务自身尝试拉起车联 App；Android 10+ 被系统拦时记录下来等端口/通知兜底。 */
-    private fun launchCarLifeFromService() {
+    /** 请求前台 Activity 拉起车联 App：Service 直接 startActivity 在 ColorOS/HyperOS 上会被后台弹出限制拦截。 */
+    private fun requestCarLifeLaunch() {
         if (Build.VERSION.SDK_INT >= 29 && settings.getBoolean("full_amap", false)) {
             setFullAmapPending(true)
         }
-        val current = state.value
-        val opened = SenderRouter.launch(
-            this,
-            current.dashWidth to current.dashHeight,
-            force = false,
-        ) { message -> record(message) }
-        if (!opened) {
-            record("[SENDER] 自动恢复未能拉起车联 App，等待其端口恢复或手动打开")
-            updateForegroundText("需要打开车联 App 恢复投屏")
-        }
+        val next = state.value.carLifeLaunchRequest + 1
+        mutableState.update { it.copy(carLifeLaunchRequest = next) }
+        record("[SENDER] 请求前台拉起车联 App（第 $next 次）")
+        updateForegroundText("等待进入车联 App 建立连接")
+    }
+
+    private fun maybeStartOutputWhenSourceReady() {
+        if (!armed || route == null || output != null) return
+        val current = source ?: return
+        if (!current.hasPicture) return
+        startOutput()
     }
 
     private fun prepareInstrument(autoRecover: Boolean = false) {
         if (route != null) {
-            if (armed && output == null && source != null) startOutput()
+            maybeStartOutputWhenSourceReady()
             return
         }
         if (!armed) return
@@ -1476,14 +1483,25 @@ class ProjectionService : Service() {
         record(message)
         if (shouldRecover) {
             ensureForeground()
-            updateForegroundText("等待 CarLife 重建…")
-            mutableState.update {
-                it.copy(
-                    output = "等待 CarLife 重建…",
-                    connection = if (route != null) "等待 CarLife 重建…" else "等待仪表恢复…",
-                )
+            if (route == null) {
+                updateForegroundText("等待仪表恢复（自动重连中）")
+                mutableState.update {
+                    it.copy(
+                        output = "等待仪表恢复",
+                        connection = "等待仪表恢复…",
+                    )
+                }
+                scheduleRouteRecovery(message)
+            } else {
+                updateForegroundText("等待 CarLife 重建…")
+                mutableState.update {
+                    it.copy(
+                        output = "等待 CarLife 重建…",
+                        connection = "等待 CarLife 重建…",
+                    )
+                }
+                scheduleSourceRecovery(message)
             }
-            scheduleSourceRecovery(message)
         } else {
             mutableState.update { it.copy(output = "投屏已停止") }
             releaseForegroundIfIdle()
@@ -1498,9 +1516,15 @@ class ProjectionService : Service() {
         recoveryLog("CarLife 源已断开，${delay / 1000} 秒后自动重建（$reason）")
         val task = Runnable {
             sourceRetryTask = null
-            if (armed && source == null) {
-                startCarLife(withInstrument = true, beforeConnect = { launchCarLifeFromService() }, autoRecover = true)
+            if (!armed || source != null) return@Runnable
+            if (route == null) {
+                mutableState.update {
+                    it.copy(output = "等待仪表恢复", connection = "等待仪表恢复…")
+                }
+                scheduleRouteRecovery("等待仪表恢复后重建 CarLife")
+                return@Runnable
             }
+            startCarLife(withInstrument = true, beforeConnect = { requestCarLifeLaunch() }, autoRecover = true)
         }
         sourceRetryTask = task
         main.postDelayed(task, delay)
@@ -1510,7 +1534,8 @@ class ProjectionService : Service() {
 
     internal fun startOutput() {
         val target = route ?: return
-        if (source == null || output != null) return
+        val currentSource = source ?: return
+        if (output != null || !currentSource.hasPicture) return
         if (!armed) arm()
         cancelOutputRecovery()
         ensureForeground()
@@ -1608,7 +1633,7 @@ class ProjectionService : Service() {
             outputRetryTask = null
             if (!armed || output != null || route == null) return@Runnable
             if (source == null) scheduleSourceRecovery("CarLife 源不可用")
-            else startOutput()
+            else maybeStartOutputWhenSourceReady()
         }
         outputRetryTask = task
         main.postDelayed(task, delay)
@@ -1975,6 +2000,7 @@ class ProjectionService : Service() {
                         sourceRetryAttempt = 0
                         mutableState.update { it.copy(carLifeFirstFrame = true) }
                         record("CarLife 已接收首个完整关键帧")
+                        maybeStartOutputWhenSourceReady()
                     }
                 }
                 val previewStart = System.nanoTime()
@@ -2298,6 +2324,7 @@ class ProjectionService : Service() {
                         sourceRetryAttempt = 0
                         mutableState.update { it.copy(carLifeFirstFrame = true) }
                         record("CarOne 已接收首个完整关键帧")
+                        maybeStartOutputWhenSourceReady()
                     }
                 }
                 surfaceDecoder.feed(bytes, key, sps, pps, lastPts, width, height)

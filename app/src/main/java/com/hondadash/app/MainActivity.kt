@@ -152,6 +152,7 @@ class MainActivity : ComponentActivity() {
     private var bound = false
     private var resumed by mutableStateOf(false)
     private var uiOpened = false
+    private var handledCarLifeLaunch = 0L
     private val navigationPreferences by lazy { getSharedPreferences("projection", MODE_PRIVATE) }
     private var fullAmapEnabled by mutableStateOf(false)
     private var unrestricted by mutableStateOf(true)
@@ -355,6 +356,19 @@ class MainActivity : ComponentActivity() {
 
         val service = projection
         val state = service?.state?.collectAsState()?.value ?: ProjectionState()
+
+        // 服务请求拉起车联 App 时，由前台 Activity 调 startActivity（Service 直接启动会被 ColorOS/HyperOS 拦截）。
+        LaunchedEffect(state.carLifeLaunchRequest, resumed, service) {
+            if (service != null && resumed &&
+                state.carLifeLaunchRequest > handledCarLifeLaunch &&
+                state.carLifeRunning && !state.sourceLinked && !state.carLifeFirstFrame) {
+                handledCarLifeLaunch = state.carLifeLaunchRequest
+                if (fullAmapEnabled && CarLifeSource.primary(this@MainActivity)?.id == CarWithSender.id) {
+                    warmUpAmapForXiaomi()
+                }
+                openCarLife(this@MainActivity, service, userInitiated = false, forceLaunch = true)
+            }
+        }
 
         // Android 13+ 不授权「附近设备」时，系统会把 SSID 隐藏成 <unknown ssid>。
         // 连上仪表 Wi-Fi 后申请一次，只影响名称显示，不阻塞投屏。
@@ -1859,6 +1873,7 @@ class MainActivity : ComponentActivity() {
         activity: Activity,
         service: ProjectionService,
         userInitiated: Boolean = true,
+        forceLaunch: Boolean = false,
     ) {
         val launchState = service.state.value
         if (launchState.sourceLinked || launchState.carLifeFirstFrame) {
@@ -1871,7 +1886,7 @@ class MainActivity : ComponentActivity() {
         val now = android.os.SystemClock.elapsedRealtime()
         val gateAllowed = sourceLaunchGate.allow(now)
         // 用户明确点击「打开车联 App」时不能被自动启动的节流吞掉，否则看起来像没反应。
-        if (!userInitiated && !gateAllowed) {
+        if (!userInitiated && !forceLaunch && !gateAllowed) {
             service.record("[SENDER] 刚请求过打开车联，请等待连接完成")
             return
         }

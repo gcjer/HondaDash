@@ -139,8 +139,8 @@ internal fun SettingsScreen(
             }
 
             SettingsRow(
-                title = "自动投屏",
-                detail = if (autoWait) "打开 App 后自动等待上次仪表，连上后自动启动" else "关闭（只在手动启动后投屏）",
+                title = "打开 App 自动投屏",
+                detail = if (autoWait) "已开启 · 连上上次仪表后自动启动车联并投屏" else "默认关闭 · 手动点「启动投屏」",
                 icon = Icons.Filled.Refresh,
                 iconBackground = DashboardPalette.statusGreen,
                 trailing = {
