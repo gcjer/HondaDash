@@ -81,7 +81,6 @@ class CarLifeDeferredChannelTest {
         override fun onState(state: String) { states += state }
         override fun onVideoInit(width: Int, height: Int, fps: Int) = Unit
         override fun onVideoFrame(data: ByteArray, timestampSec: Long) = Unit
-        override fun onAudio(tts: Boolean, messageId: Int, body: ByteArray) = Unit
         override fun onClosed(reason: String) { closes += reason }
     }, 1024, 608, 30).also {
         it.setTarget(host)

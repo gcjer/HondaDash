@@ -526,6 +526,13 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        // 第二次进入 WiFi 页时自动重连上次 P2P 仪表，无需再手动扫描选择。
+        LaunchedEffect(page, service) {
+            if (page == Page.WIFI && service != null && !state.connecting && !state.wifiReady) {
+                service.reconnectRememberedP2p()
+            }
+        }
+
         // 首页 / WiFi 页定时探测仪表 10930，绿点代表端口真的可达。
         LaunchedEffect(page, service, state.instrumentReady) {
             if (service == null || (page != Page.HOME && page != Page.WIFI) || state.instrumentReady) return@LaunchedEffect
@@ -647,7 +654,6 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onSelectResolution = { service?.selectResolutionMode(it) },
                                 onOpenBatterySettings = { openBatteryOptimizationSettings() },
-                                onSelectAudio = { service?.selectAudioOutput(it) },
                                 onCheckUpdate = { check(true) },
                                 checkingUpdate = checking,
                                 ports = ports,
@@ -1563,28 +1569,6 @@ class MainActivity : ComponentActivity() {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-        }
-
-        Section("声音")
-        Card {
-            var audioMenu by remember { mutableStateOf(false) }
-            Box {
-                Item("声音输出", state.audioOutput.title + " · " + state.audioOutput.detail) { audioMenu = true }
-                DropdownMenu(audioMenu, { audioMenu = false }) {
-                    AudioOutput.entries.forEach { mode ->
-                        DropdownMenuItem(text = { Text(mode.title + " · " + mode.detail) }, onClick = {
-                            service?.selectAudioOutput(mode)
-                            audioMenu = false
-                        })
-                    }
-                }
-            }
-            Text(
-                "车机没声音时可强制外放或耳机；关闭「互联音频」则没有音频可放。",
-                Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
 
         Section("投屏")

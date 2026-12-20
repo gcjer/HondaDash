@@ -119,8 +119,6 @@ internal data class ProjectionState(
     val dashHeight: Int = 432,
     val outputRunning: Boolean = false,
     val fps: Int = 20,
-    /** 声音输出：自动 / 手机扬声器 / 蓝牙耳机。 */
-    val audioOutput: AudioOutput = AudioOutput.AUTO,
     val learned: String = "",
     val scale: StreamProfile.Scale = StreamProfile.Scale.FIT,
     /** 仪表 IP：空 = 自动（当前 Wi-Fi 网关）。 */
@@ -221,7 +219,6 @@ class ProjectionService : Service() {
             it.copy(
                 // 源帧率跟随仪表协商值（默认 30）；旧安装里遗留的 20/25 不再沿用，否则帧率被卡在 20。
                 fps = 30,
-                audioOutput = AudioOutput.read(this),
                 // 预览框按 CarLife 默认 16:9；仪表画布优先用上次学到的真实尺寸
                 width = CARLIFE_DEFAULT_WIDTH,
                 height = CARLIFE_DEFAULT_HEIGHT,
@@ -244,6 +241,12 @@ class ProjectionService : Service() {
         }
         getSystemService(NotificationManager::class.java)
             .createNotificationChannel(NotificationChannel(CHANNEL, "投屏会话", NotificationManager.IMPORTANCE_LOW))
+        main.post {
+            if (route == null && !state.value.connecting && rememberedP2pTarget() != null) {
+                record("P2P 自动重连 · 检查上次仪表")
+                reconnectRememberedP2p()
+            }
+        }
     }
 
     override fun onBind(intent: Intent): IBinder = LocalBinder()
@@ -413,6 +416,30 @@ class ProjectionService : Service() {
         record("P2P 路由：" + next)
         if (waiting) startOutput()
         refreshDashboardReachability()
+    }
+
+    /** 上次成功使用的 P2P 仪表（仅当最近一次连接方式是 P2P）。 */
+    private fun rememberedP2pTarget(): Target? {
+        if (settings.getString("last_route", "hotspot") != "p2p") return null
+        val name = settings.getString("p2p_name", null) ?: return null
+        val mac = settings.getString("p2p_mac", null) ?: return null
+        return runCatching { Target(name, mac) }.getOrNull()
+    }
+
+    private fun hasP2pPermission(): Boolean {
+        val permission = if (Build.VERSION.SDK_INT >= 33) android.Manifest.permission.NEARBY_WIFI_DEVICES
+            else android.Manifest.permission.ACCESS_FINE_LOCATION
+        return checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
+
+    /** 应用启动/进入 WiFi 页时自动重连上次的 P2P 仪表，避免第二次还要手动扫描选择。 */
+    internal fun reconnectRememberedP2p(): Boolean {
+        if (route != null || state.value.connecting) return false
+        val target = rememberedP2pTarget() ?: return false
+        if (!hasP2pPermission()) return false
+        p2pActive = true
+        p2p.connect(target, true)
+        return true
     }
 
     /**
@@ -624,17 +651,6 @@ class ProjectionService : Service() {
         })
     }
 
-    /**
-     * 只读探测仪表上报的原生尺寸（10921 + 10930），给不知道 CarLife / Car+ 该填多少的用户用。
-     * 不启动投屏，也不改任何尺寸设置。
-     */
-    internal fun selectAudioOutput(mode: AudioOutput) {
-        AudioOutput.remember(this, mode)
-        mutableState.update { it.copy(audioOutput = mode) }
-        (source as? CarLifeEngine)?.setAudioOutput(mode)
-        record("声音输出：" + mode.title + "（" + mode.detail + "）")
-    }
-
     internal fun selectResolutionMode(mode: CarLifeResolutionMode) {
         if (source != null || output != null) {
             record("请先停止 CarLife / 投屏，再切换画布分辨率")
@@ -738,7 +754,6 @@ class ProjectionService : Service() {
         appendLine("投屏: " + current.output + " · 运行=" + current.outputRunning)
         appendLine("Wi-Fi 路由就绪=" + current.wifiReady + " · 仪表会话就绪=" + current.instrumentReady)
         if (current.p2pPeers.isNotEmpty()) appendLine("P2P 扫描: " + current.p2pPeers.joinToString("、") { it.name + "(" + it.address + ")" })
-        source?.let { appendLine(it.audioDiagnostics()) }
         appendLine("CarLife 端口: " + if (current.carLifeRunning) {
             "会话运行中，跳过主动探测 · 已建链=" + current.sourceLinked
         } else {
@@ -828,16 +843,16 @@ class ProjectionService : Service() {
             startOutput()
             return
         }
-        val remembered = if (settings.getString("last_route", "hotspot") == "p2p") {
-            val name = settings.getString("p2p_name", null)
-            val mac = settings.getString("p2p_mac", null)
-            if (name != null && mac != null) runCatching { Target(name, mac) }.getOrNull() else null
-        } else null
-        val p2pPermission = if (Build.VERSION.SDK_INT >= 33) android.Manifest.permission.NEARBY_WIFI_DEVICES
-            else android.Manifest.permission.ACCESS_FINE_LOCATION
-        val p2pAllowed = checkSelfPermission(p2pPermission) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        if (remembered != null && p2pAllowed) {
-            mutableState.update { it.copy(output = "正在连接 P2P 仪表", connection = "正在重连 " + remembered.name() + "…") }
+        val remembered = rememberedP2pTarget()
+        if (remembered != null && hasP2pPermission()) {
+            mutableState.update {
+                it.copy(output = if (state.value.connecting) "等待连接仪表" else "正在连接 P2P 仪表",
+                    connection = if (state.value.connecting) it.connection else "正在重连 " + remembered.name() + "…")
+            }
+            if (state.value.connecting) {
+                record("CarLife 自动输出 · 等待 P2P 自动重连完成")
+                return
+            }
             record("CarLife 自动输出 · 重连上次 P2P 仪表 " + remembered.name())
             p2pActive = true
             p2p.connect(remembered, true)
@@ -1118,29 +1133,22 @@ class ProjectionService : Service() {
         super.onDestroy()
     }
 
-    /** 上游 carWithPhysicalOutput()：唯一外部实体输出优先，否则手机扬声器，多设备交回系统。 */
-    private fun carWithPhysicalOutput(): AudioDeviceInfo? {
-        val audio = getSystemService(AudioManager::class.java) ?: return null
-        val outputs = runCatching { audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS) }.getOrDefault(emptyArray())
-        val type = pickPhysicalAudioOutputType(outputs.map { it.type }) ?: return null
-        return outputs.firstOrNull { it.type == type }
-    }
-
-    /** 按车联来源套用上游 CarWithin 1.1.4+ 的本机音频路由与防采集策略。 */
-    private fun createCarLifeAudio(sender: Sender?, log: (String) -> Unit): CarLifeAudio {
-        val policy = CarLifeAudioPolicy.forSender(sender)
-        val physicalOutput: (() -> AudioDeviceInfo?)? =
-            if (policy.preferPhysicalOutput) ::carWithPhysicalOutput else null
-        val mediaUsage = if (policy.navigationUsageForMedia)
-            AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE
-        else AudioAttributes.USAGE_MEDIA
-        return CarLifeAudio(
-            this,
-            excludeFromCapture = policy.excludeFromCapture,
-            mediaUsage = mediaUsage,
-            physicalOutput = physicalOutput,
-            log = log,
+    private fun carWithPhysicalOutput(): android.media.AudioDeviceInfo? {
+        val audio = getSystemService(android.media.AudioManager::class.java)
+        val outputs = audio.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS)
+        val externalTypes = setOf(
+            android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+            android.media.AudioDeviceInfo.TYPE_BLE_HEADSET,
+            android.media.AudioDeviceInfo.TYPE_BLE_SPEAKER,
+            android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+            android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET,
+            android.media.AudioDeviceInfo.TYPE_USB_HEADSET,
         )
+        val external = outputs.filter { it.type in externalTypes }
+        // With multiple devices respect the system's route instead of guessing from enumeration order.
+        return if (external.isEmpty()) outputs.firstOrNull {
+            it.type == android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+        } else external.singleOrNull()
     }
 
     // ------------------------------------------------------------ 本机 CarLife 会话
@@ -1156,8 +1164,6 @@ class ProjectionService : Service() {
         fun requestKeyframe()
         fun enableInstrument(enabled: Boolean)
         fun setInstrumentSize(width: Int, height: Int)
-        fun setAudioOutput(mode: AudioOutput)
-        fun audioDiagnostics(): String
         fun touch(action: Int, x: Int, y: Int): Boolean
         fun close()
     }
@@ -1172,9 +1178,37 @@ class ProjectionService : Service() {
             sender?.let { configureHost(it.protocolMinor, it.defersChannels, it.officialDeviceInfo) }
         }
         private val surfaceDecoder = SurfaceAvcDecoder(main)
-        private val audio = createCarLifeAudio(sender) { message -> record(message) }
-        override fun audioDiagnostics(): String = audio.diagnostics()
-        override fun setAudioOutput(mode: AudioOutput) = audio.setOutput(mode)
+
+        // 与上游 CarWithin 1.2.1 完全一致的音频配置与路由。
+        private val xiaomi = sender?.id == CarWithSender.id
+        private val physicalOutput: (() -> android.media.AudioDeviceInfo?)? =
+            if (sender?.id == VivoSender.id || sender?.id == CarPlusSender.id) ::carWithPhysicalOutput else null
+        private val excludeFromCapture = xiaomi || physicalOutput != null
+        private val mediaAudio = CarLifeAudio(
+            null,
+            navigation = false,
+            excludeFromCapture = excludeFromCapture,
+            physicalOutput = physicalOutput,
+            phoneUsage = if (xiaomi) android.media.AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE
+                else android.media.AudioAttributes.USAGE_MEDIA,
+        )
+        private val navigationAudio = CarLifeAudio(
+            null, navigation = true, excludeFromCapture = excludeFromCapture, physicalOutput = physicalOutput,
+        )
+        private val devices = object : android.media.AudioDeviceCallback() {
+            private fun refresh() {
+                if (source !== this@CarLifeSession || closed) return
+                mediaAudio.refreshRoute()
+                navigationAudio.refreshRoute()
+            }
+            override fun onAudioDevicesAdded(added: Array<out android.media.AudioDeviceInfo>) = refresh()
+            override fun onAudioDevicesRemoved(removed: Array<out android.media.AudioDeviceInfo>) = refresh()
+        }
+        private val routing = if (physicalOutput == null) null else runCatching {
+            getSystemService(android.media.AudioManager::class.java).also {
+                it.registerAudioDeviceCallback(devices, main)
+            }
+        }.getOrNull()
         @Volatile private var instrumentDecoder: H264Decoder? = null
         private var instrumentWaitingForKey = false
         private var decoderRecoveries = 0
@@ -1243,9 +1277,21 @@ class ProjectionService : Service() {
                     + dash.width + "×" + dash.height + "，即可满屏无黑边）" else "")
         }
 
-        @Synchronized
-        override fun onAudio(tts: Boolean, messageId: Int, body: ByteArray) {
-            if (!closed) audio.onFrame(tts, messageId, body)
+        override fun onAudioFormat(navigation: Boolean, rate: Int, channels: Int, format: Int) {
+            (if (navigation) navigationAudio else mediaAudio).configure(rate, channels, format)
+        }
+
+        override fun onAudioFrame(navigation: Boolean, data: ByteArray, aac: Boolean) {
+            (if (navigation) navigationAudio else mediaAudio).accept(data, aac)
+        }
+
+        override fun onAudioStopped(navigation: Boolean, pause: Boolean) {
+            val audio = if (navigation) navigationAudio else mediaAudio
+            when {
+                pause -> audio.pause()
+                navigation -> audio.endPrompt()
+                else -> audio.reset()
+            }
         }
 
         override fun onVideoFrame(data: ByteArray, timestampSec: Long) {
@@ -1411,8 +1457,10 @@ class ProjectionService : Service() {
         @Synchronized
         override fun close() {
             closed = true
+            runCatching { routing?.unregisterAudioDeviceCallback(devices) }
             link.stop()
-            audio.close()
+            mediaAudio.close()
+            navigationAudio.close()
             surfaceDecoder.closeCodec()
             instrumentDecoder?.release()
             instrumentDecoder = null
@@ -1437,9 +1485,35 @@ class ProjectionService : Service() {
         private val frames = AvcStream { annexB, ts, _ -> onAccessUnit(annexB, ts) }
         private val surfaceDecoder = SurfaceAvcDecoder(main)
         private val sender = CarLifeSource.primary(this@ProjectionService)
-        private val audio = createCarLifeAudio(sender) { message -> record(message) }
-        override fun audioDiagnostics(): String = audio.diagnostics()
-        override fun setAudioOutput(mode: AudioOutput) = audio.setOutput(mode)
+        private val xiaomi = sender?.id == CarWithSender.id
+        private val physicalOutput: (() -> android.media.AudioDeviceInfo?)? =
+            if (sender?.id == VivoSender.id || sender?.id == CarPlusSender.id) ::carWithPhysicalOutput else null
+        private val excludeFromCapture = xiaomi || physicalOutput != null
+        private val mediaAudio = CarLifeAudio(
+            null,
+            navigation = false,
+            excludeFromCapture = excludeFromCapture,
+            physicalOutput = physicalOutput,
+            phoneUsage = if (xiaomi) android.media.AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE
+                else android.media.AudioAttributes.USAGE_MEDIA,
+        )
+        private val navigationAudio = CarLifeAudio(
+            null, navigation = true, excludeFromCapture = excludeFromCapture, physicalOutput = physicalOutput,
+        )
+        private val devices = object : android.media.AudioDeviceCallback() {
+            private fun refresh() {
+                if (source !== this@CarOneSession || closed) return
+                mediaAudio.refreshRoute()
+                navigationAudio.refreshRoute()
+            }
+            override fun onAudioDevicesAdded(added: Array<out android.media.AudioDeviceInfo>) = refresh()
+            override fun onAudioDevicesRemoved(removed: Array<out android.media.AudioDeviceInfo>) = refresh()
+        }
+        private val routing = if (physicalOutput == null) null else runCatching {
+            getSystemService(android.media.AudioManager::class.java).also {
+                it.registerAudioDeviceCallback(devices, main)
+            }
+        }.getOrNull()
         @Volatile private var instrumentDecoder: H264Decoder? = null
         private var instrumentWaitingForKey = false
         private var decoderRecoveries = 0
@@ -1485,7 +1559,7 @@ class ProjectionService : Service() {
             if (frame.channel == CarlifeChannel.MEDIA || frame.channel == CarlifeChannel.TTS) {
                 val payload = if (frame.channel == CarlifeChannel.TTS) ttsPayload else mediaPayload
                 val body = payload.decode(frame.messageId, frame.body, link.sessionKey())
-                audio.onFrame(frame.channel == CarlifeChannel.TTS, frame.messageId, body)
+                handleAudioFrame(frame.channel == CarlifeChannel.TTS, frame.messageId, body)
                 return
             }
             if (frame.channel == CarlifeChannel.VIDEO && frame.messageId == CarlifeChannel.MSG_VIDEO_CHUNK) {
@@ -1494,6 +1568,26 @@ class ProjectionService : Service() {
                 } catch (_: Exception) {
                     // 拼帧失败只丢这一块，下一块继续。
                 }
+            }
+        }
+
+        private fun handleAudioFrame(navigation: Boolean, id: Int, body: ByteArray) {
+            val audio = if (navigation) navigationAudio else mediaAudio
+            when (id) {
+                0x00030002, 0x00030003, 0x00040002 -> {
+                    val pause = id == 0x00030003
+                    when {
+                        pause -> audio.pause()
+                        navigation -> audio.endPrompt()
+                        else -> audio.reset()
+                    }
+                }
+                0x00030001, 0x00040001 -> {
+                    val format = CarLifeAudioFormat.parse(body) ?: return
+                    audio.configure(format.rate, format.channels, format.bits)
+                }
+                0x00030006, 0x00040003 -> audio.accept(body, false)
+                0x00030007, 0x00040004 -> audio.accept(body, true)
             }
         }
 
@@ -1522,7 +1616,8 @@ class ProjectionService : Service() {
         override fun onRoundEnd(round: Int, why: String) {
             mediaPayload = CarLifeAudioPayload(false)
             ttsPayload = CarLifeAudioPayload(true)
-            audio.reset()
+            mediaAudio.reset()
+            navigationAudio.reset()
             dispatch { record("[CarOne] 第 $round 轮结束：$why") }
         }
 
@@ -1668,8 +1763,10 @@ class ProjectionService : Service() {
         @Synchronized
         override fun close() {
             closed = true
+            runCatching { routing?.unregisterAudioDeviceCallback(devices) }
             link.stop()
-            audio.close()
+            mediaAudio.close()
+            navigationAudio.close()
             frames.reset()
             surfaceDecoder.closeCodec()
             instrumentDecoder?.release()

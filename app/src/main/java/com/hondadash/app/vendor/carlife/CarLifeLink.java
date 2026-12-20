@@ -1,8 +1,6 @@
 // Derived from CarNine (c) 2026 xiaolu5hao, Apache-2.0. Modified for CarWithin. See bundled notices.
 package com.hondadash.app.vendor.carlife;
 
-import com.hondadash.app.CarLifeAudioPayload;
-
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
@@ -126,8 +124,9 @@ public final class CarLifeLink {
         /** 一帧 H.264（Annex-B，已解密）。 */
         void onVideoFrame(byte[] data, long timestampSec);
 
-        /** 一帧 CarLife 音频（已解密）；tts=true 是导航播报，否则是媒体音频。 */
-        void onAudio(boolean tts, int messageId, byte[] body);
+        default void onAudioFormat(boolean navigation, int rate, int channels, int format) {}
+        default void onAudioFrame(boolean navigation, byte[] data, boolean aac) {}
+        default void onAudioStopped(boolean navigation, boolean pause) {}
 
         /** 会话结束（正常停止或出错）。 */
         void onClosed(String reason);
@@ -136,8 +135,6 @@ public final class CarLifeLink {
     // --------------------------------------------------------------- 状态
 
     private final Callback callback;
-    private final CarLifeAudioPayload mediaPayload = new CarLifeAudioPayload(false);
-    private final CarLifeAudioPayload ttsPayload = new CarLifeAudioPayload(true);
     private final int reqWidth;
     private final int reqHeight;
     private final int reqFps;
@@ -572,19 +569,47 @@ public final class CarLifeLink {
                 break;
             }
             case MEDIA:
-            case TTS: {
-                CarLifeAudioPayload payload = f.channel == Channel.TTS ? ttsPayload : mediaPayload;
-                byte[] audioBody = payload.decode(f.messageId, f.body, encryptionOn ? aesKey : null);
-                // 停止/暂停包可能是空 body，也必须交给音频层处理。
-                callback.onAudio(f.channel == Channel.TTS, f.messageId, audioBody);
+            case TTS:
+                onAudio(f);
                 break;
-            }
             case VR:
             case DATA:
                 // VR 语音识别与 DATA 本应用不使用
                 break;
             default:
                 break;
+        }
+    }
+
+    private final java.util.Set<Integer> observedAudioFrames =
+        java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    private void onAudio(Frame frame) {
+        boolean navigation = frame.channel == Channel.TTS;
+        int id = frame.messageId;
+        if (observedAudioFrames.size() < 16 && observedAudioFrames.add(id)) {
+            android.util.Log.i("CarWithinAudio", "CarLife " + frame.channel + " 消息 0x"
+                + Integer.toHexString(id) + "，载荷 " + frame.body.length + " 字节");
+        }
+        if (id == 0x00030002 || id == 0x00030003 || id == 0x00040002) {
+            callback.onAudioStopped(navigation, id == 0x00030003);
+            return;
+        }
+        if (id != 0x00030001 && id != 0x00040001 && id != 0x00030006 &&
+            id != 0x00030007 && id != 0x00040003 && id != 0x00040004) return;
+        byte[] body = frame.body;
+        if (body.length == 0) return;
+        // vivo Jovi InCar also encrypts TTS; tryDecrypt keeps the plaintext when it is not encrypted.
+        if (encryptionOn && body.length % 16 == 0) body = tryDecrypt(body, navigation ? "TTS" : "MEDIA");
+        try {
+            if (id == 0x00030001 || id == 0x00040001) {
+                callback.onAudioFormat(navigation, Proto.Reader.intField(body, 1, 0),
+                    Proto.Reader.intField(body, 2, 0), Proto.Reader.intField(body, 3, 0));
+            } else {
+                callback.onAudioFrame(navigation, body, id == 0x00030007 || id == 0x00040004);
+            }
+        } catch (RuntimeException error) {
+            d("忽略无效音频数据：" + error.getClass().getSimpleName());
         }
     }
 
@@ -1107,8 +1132,6 @@ public final class CarLifeLink {
         aesKey = null;
         encryptionOn = false;
         decryptFallbacks = 0;
-        mediaPayload.reset();
-        ttsPayload.reset();
         while (videoInitReplies.poll() != null) {
             // 丢弃上一轮残留的画布回包
         }

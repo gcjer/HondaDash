@@ -52,6 +52,7 @@ public final class P2pController {
     private Route route;
     private int generation, verification;
     private boolean closed, connecting, awaitingGroup;
+    private long lastDiscoveryAt;
 
     private final BroadcastReceiver receiver = new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent i) {
@@ -172,16 +173,16 @@ public final class P2pController {
         updateStatus(automatic ? "正在尝试重连上次的 P2P 仪表…" : "正在查找所选仪表…");
         manager.requestGroupInfo(channel, group -> {
             if (!current(gen)) return;
+            long deadline = SystemClock.elapsedRealtime() + (automatic ? 20000 : 10000);
             if (group == null) {
-                findTarget(gen, SystemClock.elapsedRealtime() + 10000, true);
+                findTarget(gen, deadline, true);
             } else if (matchesGroup(group)) {
                 awaitingGroup = true;
                 verify(gen);
-            } else if (automatic) {
-                fail("已有其他 P2P 连接，请手动扫描并选择仪表");
             } else {
-                manager.removeGroup(channel, action("清理旧组", () -> findTarget(
-                        gen, SystemClock.elapsedRealtime() + 10000, true), gen));
+                updateStatus(automatic ? "正在清理旧 P2P 连接…" : "正在清理旧组…");
+                manager.removeGroup(channel, action("清理旧组",
+                        () -> findTarget(gen, deadline, true), gen));
             }
         });
         main.postDelayed(() -> {
@@ -192,20 +193,58 @@ public final class P2pController {
     }
 
     private void findTarget(int gen, long deadline, boolean startDiscovery) {
-        if (!current(gen)) return;
+        if (!current(gen) || target == null) return;
         manager.requestPeers(channel, list -> {
-            if (!current(gen)) return;
+            if (!current(gen) || target == null) return;
+            WifiP2pDevice found = null;
             for (WifiP2pDevice peer : list.getDeviceList()) {
-                if (target != null && target.matches(peer.deviceName, peer.deviceAddress)) {
-                    startConnect(gen, peer.deviceAddress);
-                    return;
+                if (target.matches(peer.deviceName, peer.deviceAddress)) {
+                    found = peer;
+                    break;
                 }
             }
-            if (SystemClock.elapsedRealtime() >= deadline) {
+            // 部分机型每次 P2P 会话会随机化 MAC 或设备名；自动重连时按名称或 MAC 兜底匹配，
+            // 命中后更新 Target，后续连接成功会把新的地址写回。
+            if (found == null) {
+                for (WifiP2pDevice peer : list.getDeviceList()) {
+                    String peerName = peer.deviceName == null ? "" : peer.deviceName.trim();
+                    String peerAddress = peer.deviceAddress == null ? "" : peer.deviceAddress.trim();
+                    boolean sameName = !peerName.isEmpty() && target.name().equals(peerName);
+                    boolean sameMac = !peerAddress.isEmpty() && target.mac().equalsIgnoreCase(peerAddress);
+                    if (sameName || sameMac) {
+                        found = peer;
+                        break;
+                    }
+                }
+            }
+            if (found != null && found.deviceAddress != null && !found.deviceAddress.trim().isEmpty()) {
+                try {
+                    String name = found.deviceName == null || found.deviceName.trim().isEmpty()
+                            ? target.name() : found.deviceName.trim();
+                    target = new Target(name, found.deviceAddress.trim());
+                } catch (IllegalArgumentException ignored) {
+                }
+                startConnect(gen, found.deviceAddress.trim());
+                return;
+            }
+            long now = SystemClock.elapsedRealtime();
+            if (now >= deadline) {
                 fail("未找到所选仪表，请开启仪表投屏后重试");
                 return;
             }
-            if (startDiscovery) manager.discoverPeers(channel, action("扫描仪表", () -> {}, gen));
+            if (startDiscovery || now - lastDiscoveryAt >= 4000) {
+                lastDiscoveryAt = now;
+                manager.discoverPeers(channel, new WifiP2pManager.ActionListener() {
+                    @Override public void onSuccess() {
+                    }
+
+                    @Override public void onFailure(int reason) {
+                        if (current(gen) && reason != WifiP2pManager.BUSY) {
+                            listener.log("P2P 扫描请求失败（" + reason + "），继续等待设备");
+                        }
+                    }
+                });
+            }
             main.postDelayed(() -> findTarget(gen, deadline, false), 800);
         });
     }
@@ -367,12 +406,5 @@ public final class P2pController {
             if (Build.VERSION.SDK_INT >= 27) channel.close();
             channel = null;
         }
-    }
-
-    /** 侧栏/默认过滤用：判断 P2P 设备名看起来像本田仪表，不匹配的设备可用“显示全部”查看。 */
-    public static boolean looksLikeDashboard(String name) {
-        if (name == null) return false;
-        return name.trim().toLowerCase(Locale.ROOT)
-                .matches("(?:nwf|nwz|sdh|wh|honda|wuyang|qy)[a-z0-9._-]*");
     }
 }

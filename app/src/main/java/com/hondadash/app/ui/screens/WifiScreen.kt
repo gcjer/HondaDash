@@ -23,14 +23,9 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -204,9 +199,8 @@ private fun P2pCard(
     onScanP2p: () -> Unit,
     onConnectP2p: (P2pController.Peer) -> Unit,
 ) {
-    var showAll by remember { mutableStateOf(false) }
-    val allPeers = state.p2pPeers.filter { it.name().isNotBlank() && it.address().isNotBlank() }
-    val visiblePeers = (if (showAll) allPeers else allPeers.filter { P2pController.looksLikeDashboard(it.name()) })
+    val peers = state.p2pPeers
+        .filter { it.name().isNotBlank() && it.address().isNotBlank() }
         .sortedBy { it.name().lowercase() }
 
     GlassCard(modifier = Modifier.fillMaxWidth()) {
@@ -238,33 +232,9 @@ private fun P2pCard(
                 enabled = !state.p2pScanning && !state.connecting,
                 onClick = onScanP2p,
             )
-            Spacer(Modifier.height(10.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = "显示全部 P2P 设备",
-                        color = DashboardPalette.primaryText,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = "默认只显示看起来像本田仪表的设备",
-                        color = DashboardPalette.secondaryText,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
-                Switch(
-                    checked = showAll,
-                    onCheckedChange = { showAll = it },
-                )
-            }
-            if (visiblePeers.isNotEmpty()) {
-                Spacer(Modifier.height(8.dp))
-                visiblePeers.forEachIndexed { index, peer ->
+            if (peers.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                peers.forEachIndexed { index, peer ->
                     if (index > 0) Spacer(Modifier.height(6.dp))
                     val connected = state.routeMode == RouteMode.P2P &&
                         state.p2pTargetName == peer.name()
@@ -305,11 +275,8 @@ private fun P2pCard(
             } else if (!state.p2pScanning) {
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    text = when {
-                        state.p2pPeers.isEmpty() -> "点上方按钮扫描；找不到仪表时打开「显示全部 P2P 设备」。"
-                        allPeers.isEmpty() -> "扫描结果缺少设备名称或地址，请重试。"
-                        else -> "没有匹配到本田仪表，打开「显示全部 P2P 设备」查看全部结果。"
-                    },
+                    text = if (state.p2pPeers.isEmpty()) "点上方按钮扫描 P2P 仪表。"
+                        else "扫描结果缺少设备名称或地址，请重试。",
                     color = DashboardPalette.secondaryText,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,

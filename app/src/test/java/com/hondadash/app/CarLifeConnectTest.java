@@ -22,7 +22,6 @@ public class CarLifeConnectTest {
             public void onState(String s) { if (s.equals("七个通道全部连通")) connected.countDown(); }
             public void onVideoInit(int w,int h,int f) {}
             public void onVideoFrame(byte[] b,long t) {}
-            public void onAudio(boolean t,int id,byte[] b) {}
             public void onClosed(String why) {}
         },768,432,30);
         try {

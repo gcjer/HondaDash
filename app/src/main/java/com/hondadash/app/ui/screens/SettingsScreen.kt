@@ -41,7 +41,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.hondadash.app.AudioOutput
 import com.hondadash.app.CarLifeResolutionMode
 import com.hondadash.app.ProjectionState
 import com.hondadash.app.StreamProfile
@@ -67,7 +66,6 @@ internal fun SettingsScreen(
     onToggleFullAmap: (Boolean) -> Unit,
     onSelectResolution: (CarLifeResolutionMode) -> Unit,
     onOpenBatterySettings: () -> Unit,
-    onSelectAudio: (AudioOutput) -> Unit,
     onCheckUpdate: () -> Unit,
     checkingUpdate: Boolean,
     ports: String,
@@ -275,32 +273,6 @@ internal fun SettingsScreen(
                                 )
                             }
                         }
-                    }
-                }
-            }
-
-            var audioMenu by remember { mutableStateOf(false) }
-            Box {
-                SettingsRow(
-                    title = "声音输出",
-                    detail = state.audioOutput.title + " · " + state.audioOutput.detail,
-                    icon = Icons.Filled.Notifications,
-                    iconBackground = DashboardPalette.statusGreen,
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = { audioMenu = true },
-                )
-                DropdownMenu(
-                    expanded = audioMenu,
-                    onDismissRequest = { audioMenu = false },
-                ) {
-                    AudioOutput.entries.forEach { mode ->
-                        DropdownMenuItem(
-                            text = { Text("${mode.title} · ${mode.detail}") },
-                            onClick = {
-                                audioMenu = false
-                                onSelectAudio(mode)
-                            },
-                        )
                     }
                 }
             }

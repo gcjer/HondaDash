@@ -24,13 +24,4 @@ class P2pTargetTest {
     fun targetRejectsInvalidMac() {
         Target("NWZ150-7", "not-a-mac")
     }
-
-    @Test
-    fun dashboardNameFilterAcceptsKnownFamiliesOnly() {
-        assertTrue(P2pController.looksLikeDashboard("NWZ150"))
-        assertTrue(P2pController.looksLikeDashboard("nwf125"))
-        assertTrue(P2pController.looksLikeDashboard("Honda-7inch"))
-        assertFalse(P2pController.looksLikeDashboard("Pixel 9"))
-        assertFalse(P2pController.looksLikeDashboard(""))
-    }
 }
