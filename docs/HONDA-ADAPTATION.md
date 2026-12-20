@@ -7,15 +7,19 @@
 协议按 iOS 端 [CarWithin-wuyang](https://github.com/gcjer/CarWithin-wuyang) 的
 `App/PxcConnection.swift`（官方 App 实车抓包确认）逐条移植。
 
-**拓扑**（和 Wi-Fi Direct 无关）：
+**拓扑**（上层 PXC 与底层链路无关，支持两种方式）：
 
 ```
-仪表开热点 ──手机加入──> 手机监听 TCP 10920(视频) / 10921(媒体) / 10922(控制)
-                             │
-                             └─ 手机向 仪表:10930 发 0x70000010 探测
-                                    仪表回 0x70000011 {"status":true}
-                                    手机断开探测连接，等仪表回连上面三个端口
+仪表热点 / Wi-Fi Direct P2P ──手机──> 手机监听 TCP 10920(视频) / 10921(媒体) / 10922(控制)
+                                           │
+                                           └─ 手机向 仪表:10930 发 0x70000010 探测
+                                                  仪表回 0x70000011 {"status":true}
+                                                  手机断开探测连接，等仪表回连上面三个端口
 ```
+
+- **仪表热点**：默认方式，手机加入仪表热点后从当前 Wi-Fi 取本机 IPv4 与网关（仪表）；
+- **P2P（Wi-Fi Direct）**：手机扫描并连接 P2P 仪表，手机作为 Client、仪表作为 Group Owner，
+  从 P2P 组取本机 IPv4 与 `groupOwnerAddress`，之后同样跑上面的 PXC 会话。
 
 **握手与数据面**
 

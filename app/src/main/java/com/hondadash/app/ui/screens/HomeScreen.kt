@@ -48,6 +48,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.hondadash.app.ProjectionState
+import com.hondadash.app.RouteMode
 import com.hondadash.app.R
 import com.hondadash.app.StreamProfile
 import com.hondadash.app.ui.components.CardEyebrow
@@ -130,7 +131,7 @@ internal fun HomeScreen(
 
         if (!state.carLifeRunning) {
             Text(
-                text = "自动检测当前 Wi-Fi 上的仪表；换仪表请扫码。",
+                text = "自动检测当前 Wi-Fi 上的仪表；也可在「WiFi 设置」用 P2P 直连或扫码切换。",
                 color = DashboardPalette.secondaryText,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
@@ -235,6 +236,7 @@ private fun VehicleCard(
 
     val wifiValue = when {
         state.connecting -> "连接中"
+        state.routeMode == RouteMode.P2P -> "P2P" + state.p2pTargetName.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
         state.wifiName.isNotBlank() -> state.wifiName
         state.wifiReady -> "已连接"
         else -> "未连接"

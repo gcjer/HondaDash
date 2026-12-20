@@ -248,6 +248,23 @@ class MainActivity : ComponentActivity() {
                 projection?.refreshDashboardReachability()
             }
         }
+        val p2pPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) {
+                projection?.scanP2p()
+            } else {
+                projection?.record("扫描 P2P 需要「附近设备」（Android 13+）或「位置」权限，请授权后重试")
+            }
+        }
+        fun scanP2p() {
+            val permission = if (Build.VERSION.SDK_INT >= 33) android.Manifest.permission.NEARBY_WIFI_DEVICES
+                else android.Manifest.permission.ACCESS_FINE_LOCATION
+            if (androidx.core.content.ContextCompat.checkSelfPermission(this@MainActivity, permission)
+                == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                projection?.scanP2p()
+            } else {
+                p2pPermission.launch(permission)
+            }
+        }
 
         fun diagnoseCarLife() {
             if (projection?.state?.value?.carLifeRunning == true) {
@@ -342,7 +359,7 @@ class MainActivity : ComponentActivity() {
         val sourceChoices = remember(installedSources) {
             installedSources.map { SourceChoice(it.id, it.title) }
         }
-        val networkWarning = if (state.wifiReady && !state.dashboardReachable) {
+        val networkWarning = if (state.wifiReady && state.routeMode == RouteMode.HOTSPOT && !state.dashboardReachable) {
             NetworkStatus.carWifiWarning(this@MainActivity)
         } else null
 
@@ -597,6 +614,8 @@ class MainActivity : ComponentActivity() {
                                 state = state,
                                 networkWarning = networkWarning,
                                 onScan = { scan() },
+                                onScanP2p = { scanP2p() },
+                                onConnectP2p = { service?.connectP2p(it) },
                                 onOpenSystemWifi = { WifiConnector.openWifiSettings(this@MainActivity) },
                                 onConnectCurrentWifi = { service?.connectWifi() },
                                 onDisconnect = { service?.disconnect() },

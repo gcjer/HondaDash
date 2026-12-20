@@ -84,11 +84,20 @@ internal fun resolveCarLifeCanvas(
     CarLifeResolutionMode.SD_480 -> 848 to 480
 }
 
+internal enum class RouteMode { NONE, HOTSPOT, P2P }
+
 internal data class ProjectionState(
     val source: String = "CarLife 未连接",
     val connection: String = "仪表未连接",
     val output: String = "投屏未开始",
     val wifiReady: Boolean = false,
+    /** 当前仪表链路类型：尚未连接 / 仪表热点 / Wi-Fi Direct P2P。 */
+    val routeMode: RouteMode = RouteMode.NONE,
+    /** 当前/上次 P2P 仪表名称，用于界面显示。 */
+    val p2pTargetName: String = "",
+    /** P2P 扫描到的设备列表。 */
+    val p2pPeers: List<P2pController.Peer> = emptyList(),
+    val p2pScanning: Boolean = false,
     /** 当前 Wi-Fi 名称（SSID），读不到时为空。 */
     val wifiName: String = "",
     /** 当前 Wi-Fi 的仪表 10930 端口是否可达（绿点依据）。 */
@@ -146,6 +155,9 @@ class ProjectionService : Service() {
     private val preview = VideoPreview()
     private var previewSurface: Surface? = null
     private var route: Route? = null
+    private var routeMode = RouteMode.NONE
+    private lateinit var p2p: P2pController
+    private var p2pActive = false
     @Volatile private var source: CarLifeEngine? = null
     @Volatile private var output: InstrumentOutput? = null
     private var foreground = false
@@ -183,6 +195,27 @@ class ProjectionService : Service() {
                 .removeCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
                 .addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI).build(), networkMonitor, main)
         }.isSuccess
+        p2p = P2pController(this, object : P2pController.Listener {
+            override fun log(message: String) = record(message)
+            override fun peers(peers: List<P2pController.Peer>) {
+                mutableState.update { it.copy(p2pPeers = peers) }
+            }
+            override fun scanning(active: Boolean) {
+                mutableState.update { it.copy(p2pScanning = active) }
+            }
+            override fun route(target: Target?, next: Route?) = onP2pRoute(target, next)
+            override fun connectionStatus(message: String, connecting: Boolean) {
+                if (routeMode == RouteMode.HOTSPOT && route != null) return
+                p2pActive = connecting
+                mutableState.update { current ->
+                    current.copy(
+                        connection = message,
+                        connecting = connecting,
+                        output = if (!connecting && current.output == "正在连接 P2P 仪表") message else current.output,
+                    )
+                }
+            }
+        })
         val remembered = LearnedSizes.lookup(this)
         mutableState.update {
             it.copy(
@@ -231,12 +264,19 @@ class ProjectionService : Service() {
      */
     internal fun connectWifi() {
         if (state.value.connecting) return
+        if (routeMode == RouteMode.P2P || p2pActive) {
+            p2p.disconnect()
+            p2pActive = false
+            route = null
+            routeMode = RouteMode.NONE
+            mutableState.update { it.copy(routeMode = RouteMode.NONE, p2pTargetName = "") }
+        }
         record(WifiRoute.describe(this))
         mutableState.update { it.copy(connecting = true, connection = "正在读取当前 Wi-Fi…") }
         runCatching { WifiRoute.current(this) }
             .onSuccess { base ->
                 val next = applyDashIp(base)
-                if (next == route) {
+                if (next == route && routeMode == RouteMode.HOTSPOT) {
                     mutableState.update { it.copy(connecting = false, wifiReady = true) }
                     if (autoOutput && output == null) startOutput()
                     refreshDashboardReachability()
@@ -245,10 +285,14 @@ class ProjectionService : Service() {
                 cancelReconnect()
                 stopOutput()
                 route = next
+                routeMode = RouteMode.HOTSPOT
+                settings.edit().putString("last_route", "hotspot").apply()
                 record("仪表路由：" + next)
                 mutableState.update {
                     it.copy(
                         wifiReady = true,
+                        routeMode = RouteMode.HOTSPOT,
+                        p2pTargetName = "",
                         dashboardReachable = false,
                         connecting = false,
                         connection = "Wi-Fi 路由已准备，尚未验证仪表",
@@ -267,21 +311,129 @@ class ProjectionService : Service() {
             }
     }
 
+    // ------------------------------------------------------------ P2P（Wi-Fi Direct）
+
+    internal fun scanP2p() {
+        if (state.value.connecting) {
+            record("正在连接中，请稍候再扫描 P2P")
+            return
+        }
+        mutableState.update { it.copy(p2pPeers = emptyList(), p2pScanning = true) }
+        p2p.scan()
+    }
+
+    internal fun connectP2p(peer: P2pController.Peer) {
+        if (state.value.connecting) {
+            record("正在连接中，请稍候")
+            return
+        }
+        val target = runCatching { Target(peer.name(), peer.address()) }.getOrElse { failure ->
+            record("P2P 设备信息无效：" + (failure.message ?: "缺少名称或 MAC"))
+            return
+        }
+        if (routeMode == RouteMode.P2P && route != null &&
+            state.value.p2pTargetName == target.name() &&
+            settings.getString("p2p_mac", "")?.equals(target.mac(), ignoreCase = true) == true) {
+            record("P2P 已连接 " + target.name())
+            return
+        }
+        cancelReconnect()
+        stopOutput()
+        if (routeMode == RouteMode.HOTSPOT) {
+            WifiConnector.disconnect()
+            route = null
+            routeMode = RouteMode.NONE
+        }
+        p2pActive = true
+        mutableState.update {
+            it.copy(
+                connecting = true,
+                wifiReady = false,
+                dashboardReachable = false,
+                instrumentReady = false,
+                routeMode = RouteMode.NONE,
+                p2pTargetName = "",
+                connection = "正在查找 " + target.name() + "…",
+                output = if (autoOutput) "等待连接仪表" else it.output,
+            )
+        }
+        p2p.connect(target, false)
+    }
+
+    private fun onP2pRoute(target: Target?, next: Route?) {
+        if (next == null) {
+            p2pActive = false
+            if (routeMode != RouteMode.P2P) return
+            cancelReconnect()
+            stopOutput()
+            route = null
+            routeMode = RouteMode.NONE
+            mutableState.update {
+                it.copy(
+                    wifiReady = false,
+                    dashboardReachable = false,
+                    instrumentReady = false,
+                    connecting = false,
+                    routeMode = RouteMode.NONE,
+                    p2pTargetName = "",
+                    connection = "仪表未连接",
+                    output = "投屏已停止",
+                )
+            }
+            record("P2P 路由已断开")
+            releaseForegroundIfIdle()
+            return
+        }
+        cancelReconnect()
+        stopOutput()
+        if (routeMode == RouteMode.HOTSPOT) WifiConnector.disconnect()
+        route = next
+        routeMode = RouteMode.P2P
+        p2pActive = true
+        val name = target?.name().orEmpty()
+        settings.edit().putString("last_route", "p2p").apply()
+        if (target != null) {
+            settings.edit().putString("p2p_name", target.name())
+                .putString("p2p_mac", target.mac()).apply()
+        }
+        val waiting = autoOutput && output == null
+        mutableState.update {
+            it.copy(
+                wifiReady = true,
+                wifiName = "",
+                routeMode = RouteMode.P2P,
+                p2pTargetName = name,
+                dashboardReachable = false,
+                instrumentReady = false,
+                connecting = false,
+                connection = "P2P 已连接 " + name,
+                output = if (waiting) "等待连接仪表" else it.output,
+            )
+        }
+        record("P2P 路由：" + next)
+        if (waiting) startOutput()
+        refreshDashboardReachability()
+    }
+
     /**
      * 探测当前 Wi-Fi 的仪表 10930，只有端口真的可访问才算“仪表 Wi-Fi 已连接”。
      * 只探测网关或手填的仪表 IP，不扫描整个网段。
      */
     internal fun refreshDashboardReachability() {
-        val ssid = NetworkStatus.connectedSsid(this)
-        if (state.value.wifiName != ssid) {
-            mutableState.update { it.copy(wifiName = ssid) }
+        if (routeMode != RouteMode.P2P) {
+            val ssid = NetworkStatus.connectedSsid(this)
+            if (state.value.wifiName != ssid) {
+                mutableState.update { it.copy(wifiName = ssid) }
+            }
         }
         if (state.value.instrumentReady) {
             if (!state.value.dashboardReachable) mutableState.update { it.copy(dashboardReachable = true) }
             return
         }
-        val target = route ?: runCatching { WifiRoute.current(this) }.getOrNull() ?: return
-        val host = target.remote().hostAddress
+        val target = route ?: (if (routeMode != RouteMode.P2P) {
+            runCatching { WifiRoute.current(this) }.getOrNull()
+        } else null) ?: return
+        val host = target.remote().hostAddress ?: return
         if (probingDashboard) return
         probingDashboard = true
         runCatching {
@@ -293,8 +445,9 @@ class ProjectionService : Service() {
                     val next = state.value.instrumentReady || reachable
                     mutableState.update { it.copy(dashboardReachable = next) }
                     if (previous != next) {
-                        record(if (next) "仪表 Wi-Fi 已连接（$host:10930 可访问）"
-                        else "仪表 Wi-Fi 未连接（$host:10930 不可访问）")
+                        val label = if (routeMode == RouteMode.P2P) "仪表 P2P" else "仪表热点"
+                        record(if (next) "$label 已连接（$host:10930 可访问）"
+                        else "$label 未连接（$host:10930 不可访问）")
                     }
                 }
             }
@@ -315,6 +468,12 @@ class ProjectionService : Service() {
     internal fun selectDashIp(ip: String) {
         if (state.value.carLifeRunning || state.value.outputRunning || state.value.connecting) return
         if (ip.isNotBlank() && !isDashboardIpv4(ip)) return
+        if (routeMode == RouteMode.P2P) {
+            settings.edit().putString("dash_ip", ip).apply()
+            mutableState.update { it.copy(dashIp = ip) }
+            record("当前使用 P2P 直连，仪表 IP 由 P2P 组自动提供；手填 IP 仅在热点模式生效")
+            return
+        }
         settings.edit().putString("dash_ip", ip).apply()
         route = route?.network()?.let { network -> runCatching { applyDashIp(WifiRoute.from(this, network)) }.getOrNull() }
         cancelReconnect()
@@ -347,11 +506,16 @@ class ProjectionService : Service() {
                     runCatching { applyDashIp(WifiRoute.from(this, network)) }
                         .onSuccess { next ->
                             route = next
-                            settings.edit().putString("dash_ssid", wifi.ssid).apply()
+                            routeMode = RouteMode.HOTSPOT
+                            p2pActive = false
+                            settings.edit().putString("dash_ssid", wifi.ssid)
+                                .putString("last_route", "hotspot").apply()
                             mutableState.update {
                                 it.copy(
                                     connecting = false,
                                     wifiReady = true,
+                                    routeMode = RouteMode.HOTSPOT,
+                                    p2pTargetName = "",
                                     connection = "已加入 Wi-Fi " + wifi.ssid + "（尚未连接仪表）",
                                 )
                             }
@@ -396,8 +560,22 @@ class ProjectionService : Service() {
         cancelReconnect()
         autoOutput = false
         stopOutput()
+        if (p2pActive || routeMode == RouteMode.P2P) p2p.disconnect()
+        p2pActive = false
         route = null
-        mutableState.update { it.copy(wifiReady = false, dashboardReachable = false, instrumentReady = false, connecting = false, connection = "仪表未连接", output = "投屏已停止") }
+        routeMode = RouteMode.NONE
+        mutableState.update {
+            it.copy(
+                wifiReady = false,
+                dashboardReachable = false,
+                instrumentReady = false,
+                connecting = false,
+                routeMode = RouteMode.NONE,
+                p2pTargetName = "",
+                connection = "仪表未连接",
+                output = "投屏已停止",
+            )
+        }
         record("已断开仪表路由")
         releaseForegroundIfIdle()
     }
@@ -489,14 +667,15 @@ class ProjectionService : Service() {
             record("请先停止连接 / CarLife / 投屏，再探测车机尺寸")
             return
         }
-        val base = route ?: runCatching { WifiRoute.current(this) }.getOrNull()
+        val base = route ?: if (routeMode != RouteMode.P2P)
+            runCatching { WifiRoute.current(this) }.getOrNull() else null
         if (base == null) {
-            record("探测失败：请先加入仪表热点，或填写仪表 IP")
+            record("探测失败：请先连接仪表热点或 P2P 仪表，或填写仪表 IP")
             return
         }
-        val local = base.local().hostAddress
-        val typed = (settings.getString("dash_ip", "") ?: "").trim()
-        val target = typed.ifEmpty { base.remote().hostAddress }
+        val local = base.local().hostAddress ?: return
+        val typed = if (routeMode == RouteMode.P2P) "" else (settings.getString("dash_ip", "") ?: "").trim()
+        val target = typed.ifEmpty { base.remote().hostAddress ?: return }
         record("开始探测车机尺寸：仪表 " + target + ":10930（请让仪表停在投屏页面）")
         receiver.execute {
             try {
@@ -549,10 +728,16 @@ class ProjectionService : Service() {
         appendLine("已学习尺寸: " + current.learned.ifBlank { "无" })
         appendLine("CarLife: " + (if (current.carLifeRunning) "运行中" else "未运行") + " · " + current.source)
         appendLine("CarLife 画布: " + current.width + "x" + current.height + " · 目标帧率 " + current.fps)
+        appendLine("连接方式: " + when (current.routeMode) {
+            RouteMode.P2P -> "P2P（Wi-Fi Direct）" + if (current.p2pTargetName.isNotBlank()) " · " + current.p2pTargetName else ""
+            RouteMode.HOTSPOT -> "仪表热点"
+            else -> "未连接"
+        })
         appendLine("仪表路由: " + (active?.let { it.iface() + " " + it.local().hostAddress + " → " + it.remote().hostAddress } ?: "未连接")
             + " · " + current.connection)
         appendLine("投屏: " + current.output + " · 运行=" + current.outputRunning)
         appendLine("Wi-Fi 路由就绪=" + current.wifiReady + " · 仪表会话就绪=" + current.instrumentReady)
+        if (current.p2pPeers.isNotEmpty()) appendLine("P2P 扫描: " + current.p2pPeers.joinToString("、") { it.name + "(" + it.address + ")" })
         source?.let { appendLine(it.audioDiagnostics()) }
         appendLine("CarLife 端口: " + if (current.carLifeRunning) {
             "会话运行中，跳过主动探测 · 已建链=" + current.sourceLinked
@@ -641,6 +826,21 @@ class ProjectionService : Service() {
     private fun prepareInstrument() {
         if (route != null) {
             startOutput()
+            return
+        }
+        val remembered = if (settings.getString("last_route", "hotspot") == "p2p") {
+            val name = settings.getString("p2p_name", null)
+            val mac = settings.getString("p2p_mac", null)
+            if (name != null && mac != null) runCatching { Target(name, mac) }.getOrNull() else null
+        } else null
+        val p2pPermission = if (Build.VERSION.SDK_INT >= 33) android.Manifest.permission.NEARBY_WIFI_DEVICES
+            else android.Manifest.permission.ACCESS_FINE_LOCATION
+        val p2pAllowed = checkSelfPermission(p2pPermission) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (remembered != null && p2pAllowed) {
+            mutableState.update { it.copy(output = "正在连接 P2P 仪表", connection = "正在重连 " + remembered.name() + "…") }
+            record("CarLife 自动输出 · 重连上次 P2P 仪表 " + remembered.name())
+            p2pActive = true
+            p2p.connect(remembered, true)
             return
         }
         mutableState.update { it.copy(output = if (state.value.connecting) "等待连接仪表" else "正在连接仪表热点") }
@@ -791,8 +991,19 @@ class ProjectionService : Service() {
         output = null
         session.stop()
         source?.enableInstrument(false)
-        mutableState.update { it.copy(outputRunning = false, instrumentReady = false, output = message,
-            connection = if (it.wifiReady) "Wi-Fi 路由已准备，尚未验证仪表" else it.connection) }
+        mutableState.update {
+            it.copy(
+                outputRunning = false,
+                instrumentReady = false,
+                output = message,
+                connection = when {
+                    it.routeMode == RouteMode.P2P -> if (it.p2pTargetName.isNotBlank())
+                        "P2P 已连接 " + it.p2pTargetName else "P2P 路由已准备"
+                    it.wifiReady -> "Wi-Fi 路由已准备，尚未验证仪表"
+                    else -> it.connection
+                },
+            )
+        }
         releaseForegroundIfIdle()
     }
 
@@ -891,6 +1102,10 @@ class ProjectionService : Service() {
         cancelReconnect()
         if (monitoring) runCatching { networks?.unregisterNetworkCallback(networkMonitor) }
         WifiConnector.disconnect()
+        if (::p2p.isInitialized) {
+            if (p2pActive || routeMode == RouteMode.P2P) runCatching { p2p.disconnect() }
+            p2p.close()
+        }
         releaseLinkLocks()
         output?.stop()
         output = null
